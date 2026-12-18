@@ -35,8 +35,31 @@ final class SquirrelView: NSView {
   var separatorWidth: CGFloat = 0
   var shape = CAShapeLayer()
   private var pagingRect = NSRect.zero
-  var pagingWidth: CGFloat {
+  private static func loadWatermark(_ name: String) -> CGImage? {
+    guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
+          let data = try? Data(contentsOf: url) else { return nil }
+    return NSBitmapImageRep(data: data)?.cgImage
+  }
+
+  private static let logo = loadWatermark("sogou_watermark")
+  private static let logo2x = loadWatermark("sogou_watermark@2x")
+
+  private var watermark: CGImage? {
+    guard currentTheme.showSogouWatermark, !currentTheme.vertical,
+          candidateRanges.indices.contains(hilightedIndex) else { return nil }
+    if (window?.backingScaleFactor ?? 1) > 1 {
+      return Self.logo2x ?? Self.logo
+    }
+    return Self.logo ?? Self.logo2x
+  }
+
+  private var arrowWidth: CGFloat {
     (canPageUp || canPageDown) ? currentTheme.pagingOffset : 0
+  }
+
+  var pagingWidth: CGFloat {
+    // 水印贴右，箭头位于水印左侧。单页仍为水印保留空间。
+    watermark == nil ? arrowWidth : max(33, currentTheme.pagingOffset + 15)
   }
 
   var lightTheme = SquirrelTheme()
@@ -240,6 +263,13 @@ final class SquirrelView: NSView {
     let panelLayerMask = shapeFromPath(path: backgroundPath)
     panelLayer.mask = panelLayerMask
     self.layer?.addSublayer(panelLayer)
+
+    if let image = watermark {
+      let mark = CALayer()
+      mark.contents = image
+      mark.frame = CGRect(x: bounds.maxX - 33, y: bounds.minY + 1, width: 32, height: 30)
+      panelLayer.addSublayer(mark)
+    }
 
     // Fill in colors
     if let color = theme.preeditBackgroundColor, let path = preeditPath {
@@ -712,13 +742,14 @@ private extension SquirrelView {
   }
 
   func drawPaging(in layer: CALayer, theme: SquirrelTheme) {
-    guard pagingWidth > 0, let first = candidateRanges.first,
+    let width = arrowWidth
+    guard width > 0, let first = candidateRanges.first,
           let range = convert(range: first) else { return }
-    let x = bounds.maxX - pagingWidth / 2
+    let left = bounds.maxX - pagingWidth
+    let x = left + width / 2
     let y = contentRect(range: range).midY + theme.edgeInset.height
-    let scale = min(1, pagingWidth / 16, bounds.height / 20)
-    pagingRect = NSRect(x: bounds.maxX - pagingWidth, y: y - 10 * scale,
-                        width: pagingWidth, height: 20 * scale)
+    let scale = min(1, width / 16, bounds.height / 20)
+    pagingRect = NSRect(x: left, y: y - 10 * scale, width: width, height: 20 * scale)
 
     // 坐标系向下递增。上下箭头各占半个点击区域。
     for up in [true, false] {

@@ -34,6 +34,8 @@ shutil.copy2(lib, out / "Frameworks")
 shutil.copytree(plugins, out / "Frameworks/rime-plugins")
 for folder in ["Resources", "SharedSupport"]:
     shutil.copytree(base / folder, out / folder, symlinks=True)
+for name in ("sogou_watermark.png", "sogou_watermark@2x.png"):
+    shutil.copyfile(root / "resources" / name, out / "Resources" / name)
 
 old = info["CFBundleIdentifier"]
 new = "im.rime.inputmethod.SquirrelExpanded"

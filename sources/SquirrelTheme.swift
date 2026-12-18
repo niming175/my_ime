@@ -66,6 +66,7 @@ final class SquirrelTheme {
   private(set) var inlinePreedit = false
   private(set) var inlineCandidate = false
   private(set) var showPaging = false
+  private(set) var showSogouWatermark = false
 
   private var fonts = [NSFont]()
   private var labelFonts = [NSFont]()
@@ -254,6 +255,7 @@ final class SquirrelTheme {
         translucency ?= config.getBool("\(prefix)/translucency")
         mutualExclusive ?= config.getBool("\(prefix)/mutual_exclusive")
         showPaging ?= config.getBool("\(prefix)/show_paging")
+        showSogouWatermark = config.getBool("\(prefix)/show_sogou_watermark") ?? (colorScheme == "orange_ink")
         candidateFormat ?= config.getString("\(prefix)/candidate_format")
         fontName ?= config.getString("\(prefix)/font_face")
         fontSize ?= config.getDouble("\(prefix)/font_point")
