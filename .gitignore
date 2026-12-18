@@ -1,0 +1,49 @@
+Squirrel.xcodeproj/*.mode1v3
+Squirrel.xcodeproj/*.pbxuser
+Squirrel.xcodeproj/project.xcworkspace/
+Squirrel.xcodeproj/xcuserdata/
+build/
+build.log
+Frameworks/*
+bin/*
+!bin/.placeholder
+lib/*
+!lib/.placeholder
+data/opencc/
+data/plum/
+download/
+package/Squirrel*.pkg
+package/sign/*.pem
+package/test-*
+package/generate_keys
+package/sign_update
+package/*.xml
+*~
+.*.swp
+.DS_Store
+
+# Xcode
+DerivedData/
+*.xcuserstate
+*.xcarchive/
+*.dSYM/
+*.dSYM.zip
+
+# librime build artifacts
+/librime/dist/
+/librime/lib/
+/librime/bin/
+/librime/share/opencc/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# IDE
+.idea/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
