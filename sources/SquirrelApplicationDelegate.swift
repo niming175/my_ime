@@ -7,6 +7,7 @@
 
 import UserNotifications
 import AppKit
+import notify
 
 final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
   static let rimeWikiURL = URL(string: "https://github.com/rime/home/wiki")!
@@ -16,15 +17,45 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
   var config: SquirrelConfig?
   var panel: SquirrelPanel?
   var enableNotifications = false
+  private let tmuxQueue = DispatchQueue(label: "SquirrelExpanded.tmux", qos: .utility)
+  private var tmuxToken: Int32 = -1
+  private var tmuxChinese: Bool?
+
+  func updateTmux(chinese: Bool, force: Bool = false) {
+    guard force || tmuxChinese != chinese else { return }
+    tmuxChinese = chinese
+    // 串行发送，避免快速切换时旧状态覆盖新状态。
+    tmuxQueue.async {
+      let paths = ["/usr/local/bin/tmux", "/opt/homebrew/bin/tmux"]
+      guard let path = paths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return }
+      let task = Process()
+      task.executableURL = URL(fileURLWithPath: path)
+      task.arguments = ["-N", "set-option", "-gq", "@rime_zh", chinese ? "1" : "0"]
+      task.standardError = FileHandle.nullDevice
+      do {
+        try task.run()
+        task.waitUntilExit()
+      } catch {
+        return
+      }
+    }
+  }
+
   func applicationWillFinishLaunching(_ notification: Notification) {
     panel = SquirrelPanel(position: .zero)
     addObservers()
+    // tmux 启动或重载时，重新发送当前状态。
+    notify_register_dispatch("im.rime.SquirrelExpanded.tmux.request", &tmuxToken, .main) { [weak self] _ in
+      guard let self else { return }
+      self.updateTmux(chinese: self.tmuxChinese ?? false, force: true)
+    }
   }
 
   func applicationWillTerminate(_ notification: Notification) {
     // swiftlint:disable:next notification_center_detachment
     NotificationCenter.default.removeObserver(self)
     DistributedNotificationCenter.default().removeObserver(self)
+    if tmuxToken >= 0 { notify_cancel(tmuxToken) }
     panel?.hide()
   }
 
