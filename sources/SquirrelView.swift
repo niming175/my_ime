@@ -27,6 +27,7 @@ final class SquirrelView: NSView {
 
   private let squirrelLayoutDelegate: SquirrelLayoutDelegate
   var candidateRanges: [NSRange] = []
+  var expandedSelection: (range: NSRange, start: CGFloat, end: CGFloat?)?
   var hilightedIndex = 0
   var preeditRange: NSRange = .empty
   var canPageUp: Bool = false
@@ -320,6 +321,7 @@ final class SquirrelView: NSView {
       }
       panelLayer.addSublayer(layer)
     }
+    drawExpandedSelection(in: panelLayer, theme: theme)
     shape.path = backgroundPath
     drawPaging(in: panelLayer, theme: theme)
   }
@@ -739,6 +741,30 @@ private extension SquirrelView {
     newRect.origin.x += currentTheme.hilitedCornerRadius + currentTheme.borderWidth
     newRect.origin.y += currentTheme.hilitedCornerRadius + currentTheme.borderWidth
     return newRect
+  }
+
+  func drawExpandedSelection(in layer: CALayer, theme: SquirrelTheme) {
+    guard let selection = expandedSelection, let range = convert(range: selection.range) else { return }
+    let rect = contentRect(range: range)
+    let inset = theme.edgeInset.width / 2
+    let right = bounds.maxX - max(inset, pagingWidth)
+    let height = min(rect.height + max(0, theme.linespace), theme.font.pointSize + 4)
+    let y = (rect.midY + theme.edgeInset.height - height / 2).rounded()
+    guard y.isFinite, height > 0, right > inset else { return }
+
+    func fill(_ left: CGFloat, _ end: CGFloat, _ color: NSColor) {
+      guard end > left else { return }
+      let band = CALayer()
+      band.frame = CGRect(x: left, y: y, width: end - left, height: height)
+      band.cornerRadius = min(6, height / 2)
+      band.backgroundColor = color.cgColor
+      layer.addSublayer(band)
+    }
+
+    // 整行连续铺底，再按制表位覆盖当前列，包含候选词之间的空白。
+    fill(inset, right, NSColor(srgbRed: 1, green: 246 / 255, blue: 243 / 255, alpha: 1))
+    let end = selection.end.map { min(right, inset + $0) } ?? right
+    fill(inset + selection.start, end, NSColor(srgbRed: 1, green: 236 / 255, blue: 230 / 255, alpha: 1))
   }
 
   func drawPaging(in layer: CALayer, theme: SquirrelTheme) {

@@ -257,12 +257,6 @@ final class SquirrelPanel: NSPanel {
       line.mutableString.replaceOccurrences(of: "[candidate]", with: candidate, range: NSRange(location: 0, length: line.length))
       line.mutableString.replaceOccurrences(of: "[comment]", with: comment, range: NSRange(location: 0, length: line.length))
 
-      if expanded && !preview {
-        let color = i == self.index ? 0xFFECE6 : 0xFFF6F3
-        let tint = NSColor(srgbRed: 1, green: CGFloat((color >> 8) & 255) / 255,
-                           blue: CGFloat(color & 255) / 255, alpha: 1)
-        line.addAttribute(.backgroundColor, value: tint, range: NSRange(location: 0, length: line.length))
-      }
       if line.length <= 10 {
         line.addAttribute(.noBreak, value: true, range: NSRange(location: 1, length: line.length-1))
       }
@@ -300,12 +294,19 @@ final class SquirrelPanel: NSPanel {
       text.append(line)
     }
 
+    view.expandedSelection = nil
     if expanded {
       // 每列按最宽的候选词设置制表位，避免表情和多字词挤偏后面的列。
       var x: CGFloat = 0
       let stops = widths.dropLast().map { width -> NSTextTab in
         x += ceil(width + view.separatorWidth)
         return NSTextTab(textAlignment: .left, location: x, options: [:])
+      }
+      if candidateRanges.indices.contains(self.index) {
+        let column = self.index % columns
+        let start = column == 0 ? 0 : stops[column - 1].location
+        let end = column < stops.count ? stops[column].location : nil
+        view.expandedSelection = (candidateRanges[self.index], start, end)
       }
       for row in stride(from: 0, to: candidateRanges.count, by: columns) {
         let start = candidateRanges[row].location
@@ -492,6 +493,7 @@ private extension SquirrelPanel {
     let theme = view.currentTheme
     let text = NSMutableAttributedString(string: message, attributes: theme.attrs)
     text.addAttribute(.paragraphStyle, value: theme.paragraphStyle, range: NSRange(location: 0, length: text.length))
+    view.expandedSelection = nil
     view.textContentStorage.attributedString = text
     view.textView.setLayoutOrientation(vertical ? .vertical : .horizontal)
     view.drawView(candidateRanges: [NSRange(location: 0, length: text.length)], hilightedIndex: -1,
