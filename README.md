@@ -1,110 +1,58 @@
-    鼠鬚管
-    爲物雖微情不淺
-    新詩醉墨時一揮
-    別後寄我無辭遠
+# 我的输入法（基于鼠须管 Squirrel 二次开发）
 
-    　　　——歐陽修
+本项目是基于开源 macOS 输入法 [鼠须管（Squirrel）](https://github.com/rime/squirrel) 与 [Rime 中州韵引擎](https://rime.im) 进行的**二次开发版本**。
 
-今由　[中州韻輸入法引擎／Rime Input Method Engine](https://rime.im)
-及其他開源技術強力驅動
+原版鼠须管虽然强大、无广告、隐私安全，但修改候选词数、字号、皮肤配色、应用默认英文等常用设置都需要手动编写 YAML 配置文件，上手门槛较高。本项目面向希望**开箱即用、零配置门槛**的用户，在保留 Rime 生态全部定制能力的同时，补齐了更贴近主流中文输入法的交互体验与图形化配置界面。
 
-【鼠鬚管】輸入法
-===
-[![Download](https://img.shields.io/github/v/release/rime/squirrel)](https://github.com/rime/squirrel/releases/latest)
-[![Build Status](https://github.com/rime/squirrel/actions/workflows/commit-ci.yml/badge.svg)](https://github.com/rime/squirrel/actions/workflows)
-[![GitHub Tag](https://img.shields.io/github/tag/rime/squirrel.svg)](https://github.com/rime/squirrel)
+## 相比原版鼠须管的增强特性
 
-式恕堂 版權所無
+- **原生图形化偏好设置（UI 配置）**
+  - 无需手写 YAML：点击菜单栏输入法图标 →「**偏好设置…**」即可可视化修改全部高频设置，并内置 **4 行展开 / 单行、亮色 / 暗色** 实时候选窗预览。
+  - **外观与主题**：动态读取所有预设皮肤（亮/暗色模式分别配置）、横/竖排布局、行内拼音、磨砂透明、圆角、阴影、边距及自定义配色取色器，保存即生效。
+  - **字体与字号**：快速选择系统字体或自定义字体链，独立调节候选词、序号与注释字号。
+  - **输入与按键**：调整每页候选词数量（3～9）、状态提示通知、中英文切换键（`Caps Lock` / 左 `Shift` / 右 `Shift`）与翻页键（`-`/`=`、`,`/`.`），保存时自动同步配置并重新部署。
+  - **应用默认英文**：可直接从 `/Applications` 挑选应用程序或一键添加常用开发工具，切换到对应 App 时自动切回英文状态。
+- **自定义候选窗背景图**
+  - 支持导入任意本地图片（自动归档到用户目录，不因原图移动失效），也支持一键切换内置搜狗风格背景图。
+  - 支持 **铺满 / 自适应 / 拉伸 / 原始大小** 四种填充模式、**左对齐 / 居中 / 右对齐** 三种对齐方式以及 **不透明度** 调节，自动按窗口圆角裁剪。
+  - 偏好设置实时预览与实际候选窗共用同一套布局算法，所见即所得。
+- **候选词多行展开**
+  - 横向线性布局下按 `=` 或 `↓` 展开多行候选网格，按 `-` 向前翻页，按 `↑` 收起；数字键、空格选词、鼠标点击与高亮状态保持一致，展开列数自动跟随每页候选词数变化。
+- **开箱即用与环境隔离**
+  - 支持将词库、主题方案与语法模型直接打包进应用，安装后无需二次折腾即可直接打字。
+  - 使用独立配置目录 `~/Library/RimeExpanded/`，与原版鼠须管（`~/Library/Rime/`）互不干扰；同时兼容所有手写 `.custom.yaml` 进阶配置。
+- **终端状态同步**
+  - 支持向 `tmux` 自动同步当前中英文输入状态（`@rime_zh`）。
 
-授權條款：[GPL v3](https://www.gnu.org/licenses/gpl-3.0.en.html)
+## 系统要求与安装使用
 
-項目主頁：[rime.im](https://rime.im)
+- 适用于 **macOS 13.0+**。
+- 初次安装或覆盖更新后，若菜单未刷新或在部分应用中无法输入，请注销当前 macOS 账号并重新登录一次。
+- 切换到输入法后，点击右上角菜单栏输入法图标：
+  - 选择「**偏好设置…**」打开图形化配置窗口；
+  - 选择「**用户设定…**」可打开 `~/Library/RimeExpanded/` 目录进行高级 YAML 定制；
+  - 手动修改 YAML 后选择「**重新部署**」使其生效。
 
-您可能還需要 Rime 用於其他操作系統的發行版：
+## 本地开发与构建
 
-  * 【中州韻】（ibus-rime、fcitx-rime）用於 Linux
-  * 【小狼毫】用於 Windows
+构建展开版应用依赖 Xcode、Python 3 及已安装的鼠须管 1.1.2：
 
-安裝輸入法
----
+```bash
+# 编译、签名并验证展开版应用（输出至 build/SquirrelExpanded.app）
+python3 build_expanded.py
 
-本品適用於 macOS 13.0+
+# 验证程序命令行入口
+build/SquirrelExpanded.app/Contents/MacOS/Squirrel --help
+```
 
-初次安裝，如果在部份應用程序中打不出字，請註銷並重新登錄。
+> 构建前请确保 `build/SquirrelExpanded.app` 目录不存在；`build/` 为本地构建产物目录，不应提交至仓库。
 
-使用輸入法
----
+## 开源协议与致谢
 
-選取輸入法指示器菜單裏的【ㄓ】字樣圖標，開始用鼠鬚管寫字。
-通過快捷鍵 `` Ctrl+` `` 或 `F4` 呼出方案選單、切換輸入方式。
+本项目遵循与上游一致的 **[GPL v3](https://www.gnu.org/licenses/gpl-3.0.en.html)** 开源协议。
 
-定製輸入法
----
+特别感谢以下开源项目与作者：
 
-定製方法，請參考線上 [幫助文檔](https://rime.im/docs/)。
-
-使用系統輸入法菜單：
-
-  * 選中「在線文檔」可打開以上網址
-  * 編輯用戶設定後，選擇「重新部署」以令修改生效
-
-安裝輸入方案
----
-
-使用 [/plum/](https://github.com/rime/plum) 配置管理器獲取更多輸入方案。
-
-致謝
----
-
-輸入方案設計：
-
-  * 【朙月拼音】系列
-
-    感謝 CC-CEDICT、Android 拼音、新酷音、opencc 等開源項目
-
-程序設計：
-
-  * 佛振
-  * Linghua Zhang
-  * Chongyu Zhu
-  * 雪齋
-  * faberii
-  * Chun-wei Kuo
-  * Junlu Cheng
-  * Jak Wings
-  * xiehuc
-
-美術：
-
-  * 圖標設計 佛振、梁海、雨過之後
-  * 配色方案 Aben、Chongyu Zhu、skoj、Superoutman、佛振、梁海
-
-本品引用了以下開源軟件：
-
-  * Boost C++ Libraries  (Boost Software License)
-  * capnproto (MIT License)
-  * darts-clone  (New BSD License)
-  * google-glog  (New BSD License)
-  * Google Test  (New BSD License)
-  * LevelDB  (New BSD License)
-  * librime  (New BSD License)
-  * OpenCC / 開放中文轉換  (Apache License 2.0)
-  * plum / 東風破 (GNU Lesser General Public License 3.0)
-  * Sparkle  (MIT License)
-  * UTF8-CPP  (Boost Software License)
-  * yaml-cpp  (MIT License)
-
-感謝王公子捐贈開發用機。
-
-問題與反饋
----
-
-發現程序有 BUG，或建議，或感想，請反饋到 [Rime 代碼之家討論區](https://github.com/rime/home/discussions)
-
-聯繫方式
----
-
-技術交流，歡迎光臨 [Rime 代碼之家](https://github.com/rime/home)，
-或致信 Rime 開發者 <rimeime@gmail.com>。
-
-謝謝
+- **[Rime 中州韵输入法引擎](https://rime.im)** 与 **[鼠须管（Squirrel）](https://github.com/rime/squirrel)** 原作者及全体贡献者（佛振、Linghua Zhang、Chongyu Zhu、雪齋、faberii、Chun-wei Kuo、Junlu Cheng、Jak Wings、xiehuc 等）
+- 美术与配色方案贡献者（佛振、梁海、雨過之後、Aben、Chongyu Zhu、skoj、Superoutman 等）
+- 底层依赖开源组件：`librime`、`OpenCC`、`LevelDB`、`yaml-cpp`、`Boost`、`capnproto`、`darts-clone`、`google-glog`、`UTF8-CPP` 等
