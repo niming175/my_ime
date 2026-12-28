@@ -10,6 +10,7 @@ import InputMethodKit
 final class SquirrelInputController: IMKInputController {
   private static let keyRollOver = 50
   private static var unknownAppCnt: UInt = 0
+  private static weak var activeController: SquirrelInputController?
 
   private weak var client: IMKTextInput?
   private let rimeAPI: RimeApi_stdbool = rime_get_api_stdbool().pointee
@@ -21,10 +22,11 @@ final class SquirrelInputController: IMKInputController {
   private var schemaId: String = ""
   private var inlinePreedit = false
   private var inlineCandidate = false
+  private var appliedSettingsVersion = -1
   private var pageStart = 0
   private var canExpand = false
   private(set) var expanded = false
-  static let columns = 6
+  static var columns = 6
   // for chord-typing
   private var chordKeyCodes: [UInt32] = .init(repeating: 0, count: SquirrelInputController.keyRollOver)
   private var chordModifiers: [UInt32] = .init(repeating: 0, count: SquirrelInputController.keyRollOver)
@@ -66,22 +68,27 @@ final class SquirrelInputController: IMKInputController {
       }
       // print("[DEBUG] FLAGSCHANGED client: \(sender ?? "nil"), modifiers: \(modifiers)")
       var rimeModifiers: UInt32 = SquirrelKeycode.osxModifiersToRime(modifiers: modifiers)
-      // For flags-changed event, keyCode is available since macOS 10.15
-      // (#715)
-      let rimeKeycode: UInt32 = SquirrelKeycode.osxKeycodeToRime(keycode: event.keyCode, keychar: nil, shift: false, caps: false)
-
       if changes.contains(.capsLock) {
         // NOTE: rime assumes XK_Caps_Lock to be sent before modifier changes,
         // while NSFlagsChanged event has the flag changed already.
         // so it is necessary to revert kLockMask.
         rimeModifiers ^= kLockMask.rawValue
-        _ = processKey(rimeKeycode, modifiers: rimeModifiers)
+        _ = processKey(UInt32(XK_Caps_Lock), modifiers: rimeModifiers)
       }
 
       // Need to process release before modifier down. Because
       // sometimes release event is delayed to next modifier keydown.
       var buffer = [(keycode: UInt32, modifier: UInt32)]()
-      for flag in [NSEvent.ModifierFlags.shift, .control, .option, .command] where changes.contains(flag) {
+      // 切换焦点时 keyCode 可能为 0（A 键），只按实际变化的修饰键发事件。
+      let reported = SquirrelKeycode.osxKeycodeToRime(keycode: event.keyCode, keychar: nil, shift: false, caps: false)
+      let modifierKeys: [(NSEvent.ModifierFlags, Int32, Int32)] = [
+        (.shift, XK_Shift_L, XK_Shift_R),
+        (.control, XK_Control_L, XK_Control_R),
+        (.option, XK_Alt_L, XK_Alt_R),
+        (.command, XK_Super_L, XK_Super_R)
+      ]
+      for (flag, left, right) in modifierKeys where changes.contains(flag) {
+        let rimeKeycode = reported == UInt32(right) ? reported : UInt32(left)
         if modifiers.contains(flag) { // New modifier
           buffer.append((keycode: rimeKeycode, modifier: rimeModifiers))
         } else { // Release
@@ -199,6 +206,10 @@ final class SquirrelInputController: IMKInputController {
 
   override func activateServer(_ sender: Any!) {
     self.client ?= sender as? IMKTextInput
+    Self.activeController = self
+    if session != 0 && rimeAPI.find_session(session) {
+      NSApp.squirrelAppDelegate.updateTmux(chinese: !rimeAPI.get_option(session, "ascii_mode"))
+    }
     // print("[DEBUG] activateServer:")
     var keyboardLayout = NSApp.squirrelAppDelegate.config?.getString("keyboard_layout") ?? ""
     if keyboardLayout == "last" || keyboardLayout == "" {
@@ -226,6 +237,14 @@ final class SquirrelInputController: IMKInputController {
     hidePalettes()
     commitComposition(sender)
     client = nil
+    if Self.activeController === self {
+      Self.activeController = nil
+      DispatchQueue.main.async {
+        if Self.activeController == nil {
+          NSApp.squirrelAppDelegate.updateTmux(chinese: false)
+        }
+      }
+    }
   }
 
   override func hidePalettes() {
@@ -258,6 +277,9 @@ final class SquirrelInputController: IMKInputController {
   }
 
   override func menu() -> NSMenu! {
+    let preferences = NSMenuItem(title: "偏好设置...", action: #selector(openPreferences), keyEquivalent: ",")
+    preferences.target = self
+    preferences.keyEquivalentModifierMask = [.command]
     let deploy = NSMenuItem(title: NSLocalizedString("Deploy", comment: "Menu item"), action: #selector(deploy), keyEquivalent: "`")
     deploy.target = self
     deploy.keyEquivalentModifierMask = [.control, .option]
@@ -271,6 +293,8 @@ final class SquirrelInputController: IMKInputController {
     wiki.target = self
 
     let menu = NSMenu()
+    menu.addItem(preferences)
+    menu.addItem(.separator())
     menu.addItem(deploy)
     menu.addItem(sync)
     menu.addItem(logDir)
@@ -278,6 +302,10 @@ final class SquirrelInputController: IMKInputController {
     menu.addItem(wiki)
 
     return menu
+  }
+
+  @objc func openPreferences() {
+    NSApp.squirrelAppDelegate.openPreferences()
   }
 
   @objc func deploy() {
@@ -379,11 +407,14 @@ private extension SquirrelInputController {
     if currentApp == "" {
       return
     }
-    if let appOptions = NSApp.squirrelAppDelegate.config?.getAppOptions(currentApp) {
-      for (key, value) in appOptions {
-        print("set app option: \(key) = \(value)")
-        rimeAPI.set_option(session, key, value)
-      }
+    var appOptions = NSApp.squirrelAppDelegate.config?.getAppOptions(currentApp) ?? [:]
+    let uiPrefs = SquirrelUIPreferences.load()
+    if let asciiOverride = uiPrefs.appAsciiModeOverrides[currentApp] {
+      appOptions["ascii_mode"] = asciiOverride
+    }
+    for (key, value) in appOptions {
+      print("set app option: \(key) = \(value)")
+      rimeAPI.set_option(session, key, value)
     }
   }
 
@@ -457,11 +488,18 @@ private extension SquirrelInputController {
 
     var status = RimeStatus_stdbool.rimeStructInit()
     if rimeAPI.get_status(session, &status) {
+      if Self.activeController === self {
+        NSApp.squirrelAppDelegate.updateTmux(chinese: !status.is_ascii_mode)
+      }
       // enable schema specific ui style
       // swiftlint:disable:next identifier_name
-      if let schema_id = status.schema_id, schemaId == "" || schemaId != String(cString: schema_id) {
+      let currentVersion = NSApp.squirrelAppDelegate.settingsVersion
+      if let schema_id = status.schema_id,
+         schemaId == "" || schemaId != String(cString: schema_id) || appliedSettingsVersion != currentVersion {
         schemaId = String(cString: schema_id)
+        appliedSettingsVersion = currentVersion
         NSApp.squirrelAppDelegate.loadSettings(for: schemaId)
+        updateAppOptions()
         // inline preedit
         if let panel = NSApp.squirrelAppDelegate.panel {
           inlinePreedit = (panel.inlinePreedit && !rimeAPI.get_option(session, "no_inline")) || rimeAPI.get_option(session, "inline")
@@ -563,7 +601,8 @@ private extension SquirrelInputController {
       let width = Int(ctx.menu.page_size)
       let current = page * width
       var highlighted = Int(ctx.menu.highlighted_candidate_index)
-      let hasMenu = width == Self.columns && numCandidates > 0 && !preedit.isEmpty
+      if width > 0 { Self.columns = width }
+      let hasMenu = width > 0 && numCandidates > 0 && !preedit.isEmpty
       canExpand = hasMenu && numCandidates == width && !lastPage
       if expanded && hasMenu {
         // 保留可见的四行，当前页越过窗口边界时才滚动。

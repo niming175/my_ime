@@ -7,6 +7,131 @@
 
 import AppKit
 
+enum SquirrelBackgroundImageMode: String, Codable, CaseIterable {
+  case fill
+  case fit
+  case stretch
+  case original
+
+  var displayName: String {
+    switch self {
+    case .fill: return "铺满"
+    case .fit: return "自适应"
+    case .stretch: return "拉伸"
+    case .original: return "原始大小"
+    }
+  }
+}
+
+enum SquirrelBackgroundImageAlignment: String, Codable, CaseIterable {
+  case left
+  case center
+  case right
+
+  var displayName: String {
+    switch self {
+    case .left: return "左对齐"
+    case .center: return "居中"
+    case .right: return "右对齐"
+    }
+  }
+}
+
+enum SquirrelBackgroundImageHelper {
+  static let builtinSogou = "builtin:sogou"
+
+  private static func loadBundleCGImage(_ name: String) -> CGImage? {
+    guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
+          let data = try? Data(contentsOf: url) else { return nil }
+    return NSBitmapImageRep(data: data)?.cgImage
+  }
+
+  private static let sogou1x = loadBundleCGImage("sogou_watermark")
+  private static let sogou2x = loadBundleCGImage("sogou_watermark@2x")
+  private static var cache: [String: (mtime: Date?, cgImage: CGImage, nsImage: NSImage, pointSize: CGSize)] = [:]
+
+  static func loadImage(source: String?, backingScale: CGFloat = 2) -> (cgImage: CGImage, nsImage: NSImage, pointSize: CGSize)? {
+    guard let raw = source?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+      return nil
+    }
+    if raw == builtinSogou {
+      let cg = backingScale > 1 ? (sogou2x ?? sogou1x) : (sogou1x ?? sogou2x)
+      guard let cg else { return nil }
+      let size = CGSize(width: 32, height: 30)
+      let ns = NSImage(cgImage: cg, size: size)
+      return (cg, ns, size)
+    }
+    let resolvedPath = resolvePath(raw)
+    let mtime = (try? FileManager.default.attributesOfItem(atPath: resolvedPath)[.modificationDate]) as? Date
+    if let cached = cache[resolvedPath], cached.mtime == mtime {
+      return (cached.cgImage, cached.nsImage, cached.pointSize)
+    }
+    guard let nsImage = NSImage(contentsOfFile: resolvedPath) else { return nil }
+    var proposed = NSRect(origin: .zero, size: nsImage.size)
+    guard let cgImage = nsImage.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else { return nil }
+    let scale = max(1, backingScale)
+    let pointSize: CGSize = if nsImage.size.width > 0 && nsImage.size.height > 0 {
+      nsImage.size
+    } else {
+      CGSize(width: CGFloat(cgImage.width) / scale, height: CGFloat(cgImage.height) / scale)
+    }
+    cache[resolvedPath] = (mtime, cgImage, nsImage, pointSize)
+    return (cgImage, nsImage, pointSize)
+  }
+
+  static func resolvePath(_ path: String) -> String {
+    let expanded = (path as NSString).expandingTildeInPath
+    if expanded.hasPrefix("/") { return expanded }
+    let userCandidate = SquirrelApp.userDir.appendingPathComponent(expanded).path()
+    if FileManager.default.fileExists(atPath: userCandidate) { return userCandidate }
+    if let shared = Bundle.main.sharedSupportURL?.appendingPathComponent(expanded).path(),
+       FileManager.default.fileExists(atPath: shared) {
+      return shared
+    }
+    return userCandidate
+  }
+
+  static func frame(imageSize: CGSize, in bounds: CGRect, mode: SquirrelBackgroundImageMode, alignment: SquirrelBackgroundImageAlignment) -> CGRect {
+    guard imageSize.width > 0, imageSize.height > 0, bounds.width > 0, bounds.height > 0 else { return .zero }
+    switch mode {
+    case .stretch:
+      return bounds
+    case .original:
+      let width = imageSize.width
+      let height = imageSize.height
+      let originX: CGFloat = switch alignment {
+      case .left: bounds.minX + 1
+      case .center: bounds.minX + (bounds.width - width) / 2
+      case .right: bounds.maxX - width - 1
+      }
+      let originY: CGFloat = alignment == .center
+        ? bounds.minY + (bounds.height - height) / 2
+        : bounds.minY + 1
+      return CGRect(x: originX, y: originY, width: width, height: height)
+    case .fit:
+      let scale = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
+      let width = imageSize.width * scale
+      let height = imageSize.height * scale
+      let originX: CGFloat = switch alignment {
+      case .left: bounds.minX
+      case .center: bounds.minX + (bounds.width - width) / 2
+      case .right: bounds.maxX - width
+      }
+      return CGRect(x: originX, y: bounds.minY + (bounds.height - height) / 2, width: width, height: height)
+    case .fill:
+      let scale = max(bounds.width / imageSize.width, bounds.height / imageSize.height)
+      let width = imageSize.width * scale
+      let height = imageSize.height * scale
+      let originX: CGFloat = switch alignment {
+      case .left: bounds.minX
+      case .center: bounds.minX + (bounds.width - width) / 2
+      case .right: bounds.maxX - width
+      }
+      return CGRect(x: originX, y: bounds.minY + (bounds.height - height) / 2, width: width, height: height)
+    }
+  }
+}
+
 final class SquirrelTheme {
   static let offsetHeight: CGFloat = 5
   static let defaultFontSize: CGFloat = NSFont.systemFontSize
@@ -66,7 +191,10 @@ final class SquirrelTheme {
   private(set) var inlinePreedit = false
   private(set) var inlineCandidate = false
   private(set) var showPaging = false
-  private(set) var showSogouWatermark = false
+  private(set) var backgroundImage: String?
+  private(set) var backgroundImageMode: SquirrelBackgroundImageMode = .original
+  private(set) var backgroundImageAlignment: SquirrelBackgroundImageAlignment = .right
+  private(set) var backgroundImageOpacity: CGFloat = 1
 
   private var fonts = [NSFont]()
   private var labelFonts = [NSFont]()
@@ -201,6 +329,10 @@ final class SquirrelTheme {
     mutualExclusive ?= config.getBool("style/mutual_exclusive")
     memorizeSize ?= config.getBool("style/memorize_size")
     showPaging ?= config.getBool("style/show_paging")
+    backgroundImage ?= config.getString("style/background_image")
+    backgroundImageMode ?= config.getString("style/background_image_mode").flatMap(SquirrelBackgroundImageMode.init(rawValue:))
+    backgroundImageAlignment ?= config.getString("style/background_image_alignment").flatMap(SquirrelBackgroundImageAlignment.init(rawValue:))
+    backgroundImageOpacity ?= config.getDouble("style/background_image_opacity").map { max(0.05, min(1, $0)) }
 
     statusMessageType ?= .init(rawValue: config.getString("style/status_message_type") ?? "")
     candidateFormat ?= config.getString("style/candidate_format")
@@ -223,8 +355,11 @@ final class SquirrelTheme {
     var commentFontName = config.getString("style/comment_font_face")
     var commentFontSize = config.getDouble("style/comment_font_point")
 
+    let uiPrefs = SquirrelUIPreferences.load()
     let colorSchemeOption = dark ? "style/color_scheme_dark" : "style/color_scheme"
-    if let colorScheme = config.getString(colorSchemeOption) {
+    let overrideScheme = dark ? uiPrefs.darkColorScheme : uiPrefs.lightColorScheme
+    let resolvedScheme = overrideScheme ?? config.getString(colorSchemeOption)
+    if let colorScheme = resolvedScheme {
       if colorScheme != "native" {
         native = false
         let prefix = "preset_color_schemes/\(colorScheme)"
@@ -255,7 +390,17 @@ final class SquirrelTheme {
         translucency ?= config.getBool("\(prefix)/translucency")
         mutualExclusive ?= config.getBool("\(prefix)/mutual_exclusive")
         showPaging ?= config.getBool("\(prefix)/show_paging")
-        showSogouWatermark = config.getBool("\(prefix)/show_sogou_watermark") ?? (colorScheme == "orange_ink")
+        if let schemeBg = config.getString("\(prefix)/background_image") {
+          backgroundImage = schemeBg.isEmpty ? nil : schemeBg
+        } else {
+          let legacyWatermark = config.getBool("\(prefix)/show_sogou_watermark") ?? (colorScheme == "orange_ink")
+          if legacyWatermark && backgroundImage == nil {
+            backgroundImage = SquirrelBackgroundImageHelper.builtinSogou
+          }
+        }
+        backgroundImageMode ?= config.getString("\(prefix)/background_image_mode").flatMap(SquirrelBackgroundImageMode.init(rawValue:))
+        backgroundImageAlignment ?= config.getString("\(prefix)/background_image_alignment").flatMap(SquirrelBackgroundImageAlignment.init(rawValue:))
+        backgroundImageOpacity ?= config.getDouble("\(prefix)/background_image_opacity").map { max(0.05, min(1, $0)) }
         candidateFormat ?= config.getString("\(prefix)/candidate_format")
         fontName ?= config.getString("\(prefix)/font_face")
         fontSize ?= config.getDouble("\(prefix)/font_point")
@@ -277,6 +422,60 @@ final class SquirrelTheme {
       }
     } else {
       available = false
+    }
+
+    // 应用图形界面覆盖设置（优先级高于主题预设值，确保滑块与取色器立即生效）
+    if let layout = uiPrefs.candidateListLayout {
+      linear = (layout == "linear")
+    }
+    inlinePreedit ?= uiPrefs.inlinePreedit
+    translucency ?= uiPrefs.translucency
+    showPaging ?= uiPrefs.showPaging
+    if let enabled = uiPrefs.backgroundImageEnabled {
+      if enabled {
+        let path = uiPrefs.backgroundImagePath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        backgroundImage = (path?.isEmpty == false) ? path : SquirrelBackgroundImageHelper.builtinSogou
+      } else {
+        backgroundImage = nil
+      }
+    } else if let legacyWatermark = uiPrefs.showSogouWatermark {
+      backgroundImage = legacyWatermark ? SquirrelBackgroundImageHelper.builtinSogou : nil
+    }
+    if let modeRaw = uiPrefs.backgroundImageMode, let mode = SquirrelBackgroundImageMode(rawValue: modeRaw) {
+      backgroundImageMode = mode
+    }
+    if let alignRaw = uiPrefs.backgroundImageAlignment, let align = SquirrelBackgroundImageAlignment(rawValue: alignRaw) {
+      backgroundImageAlignment = align
+    }
+    backgroundImageOpacity ?= uiPrefs.backgroundImageOpacity.map { max(0.05, min(1, CGFloat($0))) }
+    cornerRadius ?= uiPrefs.cornerRadius.map { CGFloat($0) }
+    shadowSize ?= uiPrefs.shadowSize.map { max(0, CGFloat($0)) }
+    borderWidth ?= uiPrefs.borderWidth.map { CGFloat($0) }
+    borderHeight ?= uiPrefs.borderHeight.map { CGFloat($0) }
+    if let customFont = uiPrefs.fontFace, !customFont.isEmpty {
+      fontName = customFont
+    }
+    fontSize ?= uiPrefs.fontPoint.map { CGFloat($0) }
+    labelFontSize ?= uiPrefs.labelFontPoint.map { CGFloat($0) }
+    commentFontSize ?= uiPrefs.commentFontPoint.map { CGFloat($0) }
+    if uiPrefs.customColorsEnabled {
+      native = false
+      backgroundColor ?= uiPrefs.backColorHex.flatMap(SquirrelUIPreferences.nsColor(fromHex:))
+      if let borderHex = uiPrefs.borderColorHex {
+        borderColor = SquirrelUIPreferences.nsColor(fromHex: borderHex)
+      }
+      if let textHex = uiPrefs.candidateTextColorHex, let color = SquirrelUIPreferences.nsColor(fromHex: textHex) {
+        candidateTextColor = color
+        textColor = color
+      }
+      highlightedCandidateTextColor ?= uiPrefs.hilitedTextColorHex.flatMap(SquirrelUIPreferences.nsColor(fromHex:))
+      highlightedTextColor = highlightedCandidateTextColor
+      if let hilitedBackHex = uiPrefs.hilitedBackColorHex {
+        highlightedBackColor = SquirrelUIPreferences.nsColor(fromHex: hilitedBackHex)
+      }
+      candidateLabelColor ?= uiPrefs.labelColorHex.flatMap(SquirrelUIPreferences.nsColor(fromHex:))
+      highlightedCandidateLabelColor ?= uiPrefs.hilitedLabelColorHex.flatMap(SquirrelUIPreferences.nsColor(fromHex:))
+      commentTextColor ?= uiPrefs.commentTextColorHex.flatMap(SquirrelUIPreferences.nsColor(fromHex:))
     }
 
     fonts = decodeFonts(from: fontName)

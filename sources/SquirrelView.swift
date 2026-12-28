@@ -36,22 +36,13 @@ final class SquirrelView: NSView {
   var separatorWidth: CGFloat = 0
   var shape = CAShapeLayer()
   private var pagingRect = NSRect.zero
-  private static func loadWatermark(_ name: String) -> CGImage? {
-    guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
-          let data = try? Data(contentsOf: url) else { return nil }
-    return NSBitmapImageRep(data: data)?.cgImage
-  }
-
-  private static let logo = loadWatermark("sogou_watermark")
-  private static let logo2x = loadWatermark("sogou_watermark@2x")
-
-  private var watermark: CGImage? {
-    guard currentTheme.showSogouWatermark, !currentTheme.vertical,
+  private var backgroundImageInfo: (cgImage: CGImage, nsImage: NSImage, pointSize: CGSize)? {
+    guard !currentTheme.vertical,
           candidateRanges.indices.contains(hilightedIndex) else { return nil }
-    if (window?.backingScaleFactor ?? 1) > 1 {
-      return Self.logo2x ?? Self.logo
-    }
-    return Self.logo ?? Self.logo2x
+    return SquirrelBackgroundImageHelper.loadImage(
+      source: currentTheme.backgroundImage,
+      backingScale: window?.backingScaleFactor ?? 2
+    )
   }
 
   private var arrowWidth: CGFloat {
@@ -59,8 +50,14 @@ final class SquirrelView: NSView {
   }
 
   var pagingWidth: CGFloat {
-    // 水印贴右，箭头位于水印左侧。单页仍为水印保留空间。
-    watermark == nil ? arrowWidth : max(33, currentTheme.pagingOffset + 15)
+    // 仅当背景图为「原始大小 + 右对齐」的小图标（如默认搜狗图）时，为右侧预留独立展示空间。
+    if let info = backgroundImageInfo,
+       currentTheme.backgroundImageMode == .original,
+       currentTheme.backgroundImageAlignment == .right,
+       info.pointSize.width <= 64 {
+      return max(info.pointSize.width + 1, currentTheme.pagingOffset + 15)
+    }
+    return arrowWidth
   }
 
   var lightTheme = SquirrelTheme()
@@ -265,11 +262,18 @@ final class SquirrelView: NSView {
     panelLayer.mask = panelLayerMask
     self.layer?.addSublayer(panelLayer)
 
-    if let image = watermark {
-      let mark = CALayer()
-      mark.contents = image
-      mark.frame = CGRect(x: bounds.maxX - 33, y: bounds.minY + 1, width: 32, height: 30)
-      panelLayer.addSublayer(mark)
+    if let info = backgroundImageInfo {
+      let bgLayer = CALayer()
+      bgLayer.contents = info.cgImage
+      bgLayer.contentsGravity = .resize
+      bgLayer.opacity = Float(currentTheme.backgroundImageOpacity)
+      bgLayer.frame = SquirrelBackgroundImageHelper.frame(
+        imageSize: info.pointSize,
+        in: bounds,
+        mode: currentTheme.backgroundImageMode,
+        alignment: currentTheme.backgroundImageAlignment
+      )
+      panelLayer.addSublayer(bgLayer)
     }
 
     // Fill in colors

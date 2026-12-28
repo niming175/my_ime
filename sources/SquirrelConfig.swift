@@ -113,6 +113,29 @@ final class SquirrelConfig {
     rimeAPI.config_end(&iterator)
     return appOptions
   }
+
+  func getMapKeys(_ section: String) -> [String] {
+    guard isOpen else { return [] }
+    var keys = [String]()
+    var iterator = RimeConfigIterator()
+    if rimeAPI.config_begin_map(&iterator, &config, section) {
+      while rimeAPI.config_next(&iterator) {
+        if let key = iterator.key {
+          keys.append(String(cString: key))
+        }
+      }
+      rimeAPI.config_end(&iterator)
+    }
+    return keys
+  }
+
+  func getAllAppOptions() -> [String: [String: Bool]] {
+    var result = [String: [String: Bool]]()
+    for app in getMapKeys("app_options") {
+      result[app] = getAppOptions(app)
+    }
+    return result
+  }
 }
 
 private extension SquirrelConfig {

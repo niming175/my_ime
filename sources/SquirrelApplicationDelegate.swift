@@ -17,9 +17,11 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
   var config: SquirrelConfig?
   var panel: SquirrelPanel?
   var enableNotifications = false
+  private(set) var settingsVersion: Int = 0
   private let tmuxQueue = DispatchQueue(label: "SquirrelExpanded.tmux", qos: .utility)
   private var tmuxToken: Int32 = -1
   private var tmuxChinese: Bool?
+  private var preferencesWindowController: SquirrelPreferencesWindowController?
 
   func updateTmux(chinese: Bool, force: Bool = false) {
     guard force || tmuxChinese != chinese else { return }
@@ -77,6 +79,13 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
 
   func openRimeFolder() {
     NSWorkspace.shared.open(SquirrelApp.userDir)
+  }
+
+  func openPreferences() {
+    if preferencesWindowController == nil {
+      preferencesWindowController = SquirrelPreferencesWindowController()
+    }
+    preferencesWindowController?.reloadAndShow()
   }
 
   func openWiki() {
@@ -147,11 +156,14 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
       return
     }
 
-    enableNotifications = config!.getString("show_notifications_when") != "never"
+    let uiPrefs = SquirrelUIPreferences.load()
+    let notificationMode = uiPrefs.showNotificationsWhen ?? config!.getString("show_notifications_when")
+    enableNotifications = notificationMode != "never"
     if let panel = panel, let config = self.config {
       panel.load(config: config, forDarkMode: false)
       panel.load(config: config, forDarkMode: true)
     }
+    settingsVersion &+= 1
   }
 
   func loadSettings(for schemaID: String) {

@@ -387,7 +387,7 @@ private extension SquirrelPanel {
   // Get the window size, the windows will be the dirtyRect in
   // SquirrelView.drawRect
   // swiftlint:disable:next cyclomatic_complexity
-  func show() {
+  func show(modeSize: NSSize? = nil) {
     currentScreen()
     let theme = view.currentTheme
     if theme.native || view.darkTheme.available {
@@ -405,6 +405,12 @@ private extension SquirrelPanel {
     var panelRect = NSRect.zero
     // in vertical mode, the width and height are interchanged
     var contentRect = view.contentRect
+    var inset = theme.edgeInset
+    if let modeSize {
+      inset.width += max(0, modeSize.width - contentRect.width) / 2
+      inset.height += max(0, modeSize.height - contentRect.height) / 2
+      contentRect.size = modeSize
+    }
     if theme.memorizeSize && (vertical && position.midY / screenRect.height < 0.5) ||
         (vertical && position.minX + max(contentRect.width, maxHeight) + theme.edgeInset.width * 2 > screenRect.maxX) {
       if contentRect.width >= maxHeight {
@@ -474,7 +480,7 @@ private extension SquirrelPanel {
     view.frame = contentView!.bounds
     view.textView.frame = contentView!.bounds
     view.textView.frame.size.width -= pagingWidth
-    view.textView.textContainerInset = theme.edgeInset
+    view.textView.textContainerInset = inset
 
     if theme.translucency {
       back.frame = contentView!.bounds
@@ -491,14 +497,26 @@ private extension SquirrelPanel {
 
   func show(status message: String) {
     let theme = view.currentTheme
-    let text = NSMutableAttributedString(string: message, attributes: theme.attrs)
-    text.addAttribute(.paragraphStyle, value: theme.paragraphStyle, range: NSRange(location: 0, length: text.length))
+    var attrs = theme.attrs
+    attrs[.paragraphStyle] = theme.paragraphStyle
+    var modeSize: NSSize?
+    if !vertical && (message == "中" || message == "En") {
+      let chinese = NSAttributedString(string: "中", attributes: attrs).size()
+      var englishAttrs = attrs
+      englishAttrs[.font] = NSFont(name: "DFGirl-W3-WIN-BF", size: theme.font.pointSize)
+        ?? NSFont.systemFont(ofSize: theme.font.pointSize)
+      let english = NSAttributedString(string: "En", attributes: englishAttrs).size()
+      modeSize = NSSize(width: ceil(max(chinese.width, english.width)),
+                        height: ceil(max(chinese.height, english.height)))
+      if message == "En" { attrs = englishAttrs }
+    }
+    let text = NSAttributedString(string: message, attributes: attrs)
     view.expandedSelection = nil
     view.textContentStorage.attributedString = text
     view.textView.setLayoutOrientation(vertical ? .vertical : .horizontal)
     view.drawView(candidateRanges: [NSRange(location: 0, length: text.length)], hilightedIndex: -1,
                   preeditRange: .empty, highlightedPreeditRange: .empty, canPageUp: false, canPageDown: false)
-    show()
+    show(modeSize: modeSize)
 
     statusTimer?.invalidate()
     statusTimer = Timer.scheduledTimer(withTimeInterval: SquirrelTheme.showStatusDuration, repeats: false) { _ in
