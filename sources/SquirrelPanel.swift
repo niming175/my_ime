@@ -162,6 +162,7 @@ final class SquirrelPanel: NSPanel {
     expandAnimationToken &+= 1
     isAnimatingExpand = false
     lastExpanded = false
+    view.resetExpandedSelectionAnimation()
     orderOut(nil)
     maxHeight = 0
   }

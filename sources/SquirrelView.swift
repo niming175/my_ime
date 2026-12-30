@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import QuartzCore
 
 private class SquirrelLayoutDelegate: NSObject, NSTextLayoutManagerDelegate {
   func textLayoutManager(_ textLayoutManager: NSTextLayoutManager, shouldBreakLineBefore location: any NSTextLocation, hyphenating: Bool) -> Bool {
@@ -36,6 +37,9 @@ final class SquirrelView: NSView {
   var separatorWidth: CGFloat = 0
   var shape = CAShapeLayer()
   private var pagingRect = NSRect.zero
+  private let expandedRowBandLayer = CALayer()
+  private let expandedCellBandLayer = CALayer()
+  private var lastExpandedRowY: CGFloat?
   private var backgroundImageInfo: (cgImage: CGImage, nsImage: NSImage, pointSize: CGSize)? {
     guard !currentTheme.vertical,
           candidateRanges.indices.contains(hilightedIndex) else { return nil }
@@ -152,6 +156,12 @@ final class SquirrelView: NSView {
     self.needsDisplay = true
   }
 
+  func resetExpandedSelectionAnimation() {
+    lastExpandedRowY = nil
+    expandedRowBandLayer.removeAllAnimations()
+    expandedCellBandLayer.removeAllAnimations()
+  }
+
   // All draws happen here
   // swiftlint:disable:next cyclomatic_complexity
   override func draw(_ dirtyRect: NSRect) {
@@ -243,6 +253,13 @@ final class SquirrelView: NSView {
 
     NSBezierPath.defaultLineWidth = 0
     backgroundPath = drawSmoothLines(rectVertex(of: bounds), straightCorner: Set(), alpha: 0.3 * theme.cornerRadius, beta: 1.4 * theme.cornerRadius)
+
+    let prevRowFrame = expandedRowBandLayer.superlayer != nil
+      ? (expandedRowBandLayer.presentation()?.frame ?? expandedRowBandLayer.frame)
+      : nil
+    let prevCellFrame = expandedCellBandLayer.superlayer != nil
+      ? (expandedCellBandLayer.presentation()?.frame ?? expandedCellBandLayer.frame)
+      : nil
 
     self.layer?.sublayers = nil
     let backPath = backgroundPath?.mutableCopy()
@@ -338,7 +355,8 @@ final class SquirrelView: NSView {
       }
       panelLayer.addSublayer(layer)
     }
-    drawExpandedSelection(in: panelLayer, theme: theme)
+    drawExpandedSelection(in: panelLayer, theme: theme,
+                          previousRowFrame: prevRowFrame, previousCellFrame: prevCellFrame)
     shape.path = backgroundPath
     drawPaging(in: panelLayer, theme: theme)
   }
@@ -760,8 +778,12 @@ private extension SquirrelView {
     return newRect
   }
 
-  func drawExpandedSelection(in layer: CALayer, theme: SquirrelTheme) {
-    guard let selection = expandedSelection, let range = convert(range: selection.range) else { return }
+  func drawExpandedSelection(in layer: CALayer, theme: SquirrelTheme,
+                             previousRowFrame: CGRect?, previousCellFrame: CGRect?) {
+    guard let selection = expandedSelection, let range = convert(range: selection.range) else {
+      resetExpandedSelectionAnimation()
+      return
+    }
     let rect = contentRect(range: range)
     let inset = theme.edgeInset.width / 2
     let right = bounds.maxX - max(inset, pagingWidth)
@@ -769,19 +791,50 @@ private extension SquirrelView {
     let y = (rect.midY + theme.edgeInset.height - height / 2).rounded()
     guard y.isFinite, height > 0, right > inset else { return }
 
-    func fill(_ left: CGFloat, _ end: CGFloat, _ color: NSColor) {
-      guard end > left else { return }
-      let band = CALayer()
-      band.frame = CGRect(x: left, y: y, width: end - left, height: height)
+    let rowFrame = CGRect(x: inset, y: y, width: right - inset, height: height)
+    let cellEnd = selection.end.map { min(right, inset + $0) } ?? right
+    let cellLeft = inset + selection.start
+    let cellFrame = cellEnd > cellLeft
+      ? CGRect(x: cellLeft, y: y, width: cellEnd - cellLeft, height: height)
+      : nil
+    let shouldAnimate = lastExpandedRowY.map { abs($0 - y) > 1 } ?? false
+    lastExpandedRowY = y
+
+    func configure(_ band: CALayer, frame: CGRect, color: NSColor, from oldFrame: CGRect?) {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      band.removeAllAnimations()
+      band.frame = frame
       band.cornerRadius = min(6, height / 2)
       band.backgroundColor = color.cgColor
       layer.addSublayer(band)
+      CATransaction.commit()
+
+      if shouldAnimate, let oldFrame {
+        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        let duration: CFTimeInterval = 0.14
+        let posAnim = CABasicAnimation(keyPath: "position")
+        posAnim.fromValue = NSValue(point: NSPoint(x: oldFrame.midX, y: oldFrame.midY))
+        posAnim.toValue = NSValue(point: NSPoint(x: frame.midX, y: frame.midY))
+        posAnim.duration = duration
+        posAnim.timingFunction = timing
+        let boundsAnim = CABasicAnimation(keyPath: "bounds")
+        boundsAnim.fromValue = NSValue(rect: CGRect(origin: .zero, size: oldFrame.size))
+        boundsAnim.toValue = NSValue(rect: CGRect(origin: .zero, size: frame.size))
+        boundsAnim.duration = duration
+        boundsAnim.timingFunction = timing
+        band.add(posAnim, forKey: "expandedBandPosition")
+        band.add(boundsAnim, forKey: "expandedBandBounds")
+      }
     }
 
     // 整行连续铺底，再按制表位覆盖当前列，包含候选词之间的空白。
-    fill(inset, right, NSColor(srgbRed: 1, green: 246 / 255, blue: 243 / 255, alpha: 1))
-    let end = selection.end.map { min(right, inset + $0) } ?? right
-    fill(inset + selection.start, end, NSColor(srgbRed: 1, green: 236 / 255, blue: 230 / 255, alpha: 1))
+    configure(expandedRowBandLayer, frame: rowFrame,
+              color: NSColor(srgbRed: 1, green: 246 / 255, blue: 243 / 255, alpha: 1), from: previousRowFrame)
+    if let cellFrame {
+      configure(expandedCellBandLayer, frame: cellFrame,
+                color: NSColor(srgbRed: 1, green: 236 / 255, blue: 230 / 255, alpha: 1), from: previousCellFrame)
+    }
   }
 
   func drawPaging(in layer: CALayer, theme: SquirrelTheme) {
