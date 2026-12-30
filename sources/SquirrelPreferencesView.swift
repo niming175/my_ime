@@ -16,8 +16,8 @@ final class SquirrelPreferencesWindowController: NSWindowController {
     let window = NSWindow(contentViewController: hosting)
     window.title = "鼠须管·展开版 偏好设置"
     window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-    window.setContentSize(NSSize(width: 660, height: 680))
-    window.minSize = NSSize(width: 600, height: 580)
+    window.setContentSize(NSSize(width: 700, height: 690))
+    window.minSize = NSSize(width: 640, height: 580)
     window.center()
     window.isReleasedWhenClosed = false
     super.init(window: window)
@@ -49,6 +49,7 @@ struct SquirrelPreferencesView: View {
         Label("字体与字号", systemImage: "textformat.size").tag(1)
         Label("输入与按键", systemImage: "keyboard").tag(2)
         Label("应用默认英文", systemImage: "app.badge").tag(3)
+        Label("词库管理", systemImage: "books.vertical").tag(4)
       }
       .pickerStyle(.segmented)
       .labelsHidden()
@@ -73,8 +74,10 @@ struct SquirrelPreferencesView: View {
           SquirrelFontTab(store: store)
         case 2:
           SquirrelInputTab(store: store)
-        default:
+        case 3:
           SquirrelAppRulesTab(store: store)
+        default:
+          SquirrelDictionaryTab(store: store)
         }
       }
       .padding(.horizontal, 16)
@@ -109,7 +112,13 @@ struct SquirrelPreferencesView: View {
       .padding(.horizontal, 16)
       .padding(.vertical, 12)
     }
-    .frame(minWidth: 600, minHeight: 580)
+    .frame(minWidth: 640, minHeight: 580)
+    .sheet(item: $store.pendingValidationResult) { result in
+      SquirrelDictValidationSheet(result: result, store: store)
+    }
+    .sheet(item: $store.pendingGrammarValidation) { result in
+      SquirrelGrammarValidationSheet(result: result, store: store)
+    }
   }
 }
 
@@ -765,6 +774,398 @@ private struct SquirrelAppRulesTab: View {
        let url = panel.url,
        let bundleId = Bundle(url: url)?.bundleIdentifier {
       store.addOrEnableAppRule(bundleId: bundleId)
+    }
+  }
+}
+
+private struct SquirrelDictionaryTab: View {
+  @ObservedObject var store: SquirrelPreferencesStore
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        GroupBox("当前生效词库与模型") {
+          VStack(spacing: 8) {
+            statusRow(title: "内置基础词库", value: store.dictionaryStatus.baseDictReady ? "雾凇拼音 (rime_ice) 已就绪" : "未检测到")
+            statusRow(
+              title: "语言语法模型",
+              value: store.dictionaryStatus.grammarEnabled
+                ? "\(store.dictionaryStatus.grammarModelName) (\(store.dictionaryStatus.grammarModelSizeText))"
+                : "未启用（可按需下载 .gram 导入）"
+            )
+            statusRow(title: "个人词频记忆 (rime_ice.userdb)", value: store.dictionaryStatus.userDbSizeText)
+
+            HStack(spacing: 8) {
+              Button("同步导出个人词库") {
+                store.syncUserDictionaryData()
+              }
+              Button("打开配置目录") {
+                NSApp.squirrelAppDelegate.openRimeFolder()
+              }
+              Spacer()
+            }
+            .controlSize(.small)
+            .padding(.top, 2)
+          }
+          .padding(8)
+        }
+
+        GroupBox("导入语言语法模型（.gram）") {
+          VStack(alignment: .leading, spacing: 8) {
+            Text("语法模型用于大幅提升长句整句准确度，因体积较大（通常几十～数百 MB）不内置在安装包中，可自行下载后导入：")
+              .font(.caption)
+              .foregroundColor(.secondary)
+
+            Text("格式规范：仅支持 Rime 八股文 / 万象语言模型（.gram 扩展名，文件头需为 Rime::Grammar/，体积 ≤ 2 GB），导入前会自动校验文件头与索引完整性。")
+              .font(.caption)
+              .foregroundColor(.secondary)
+
+            HStack(spacing: 8) {
+              Button("选择 .gram 模型导入…") {
+                pickGrammarFile()
+              }
+              .disabled(store.isSaving)
+
+              if store.dictionaryStatus.grammarEnabled {
+                Button("停用当前模型") {
+                  store.disableGrammarModel()
+                }
+                .disabled(store.isSaving)
+              }
+              Spacer()
+            }
+            .padding(.top, 2)
+          }
+          .padding(8)
+        }
+
+        GroupBox("导入词库（格式与内容规范）") {
+          VStack(alignment: .leading, spacing: 8) {
+            Text("支持以下 3 种格式（单文件 ≤ 50 MB），导入前会自动执行编码、结构与逐行合规校验：")
+              .font(.callout)
+              .fontWeight(.medium)
+
+            VStack(alignment: .leading, spacing: 5) {
+              Text("1. Rime 标准词库（.dict.yaml，UTF-8 编码）")
+                .font(.caption).fontWeight(.semibold)
+              Text("   需包含 --- / name: 词库名 / ... 头部；正文以 Tab 分隔：词汇<Tab>拼音<Tab>权重（拼音与权重可省略）。")
+                .font(.caption).foregroundColor(.secondary)
+
+              Text("2. 纯文本词表（.txt，UTF-8 编码）")
+                .font(.caption).fontWeight(.semibold)
+              Text("   支持每行 1 个词（自动注音），或 Tab 分隔：词汇<Tab>拼音<Tab>权重 / 词汇<Tab>权重；# 开头为注释。")
+                .font(.caption).foregroundColor(.secondary)
+
+              Text("3. 搜狗细胞词库（.scel）")
+                .font(.caption).fontWeight(.semibold)
+              Text("   原生校验文件头与拼音表，自动转换为标准 Rime .dict.yaml 词库。")
+                .font(.caption).foregroundColor(.secondary)
+            }
+
+            HStack {
+              Text("示例：鼠须管[Tab]shu xu guan[Tab]1000   或   开箱即用[Tab]500")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundColor(.secondary)
+              Spacer()
+              Button("选择词库文件导入…") {
+                pickDictionaryFile()
+              }
+            }
+            .padding(.top, 4)
+          }
+          .padding(8)
+        }
+
+        GroupBox("已导入的自定义词库（\(store.userDictionaries.count)）") {
+          if store.userDictionaries.isEmpty {
+            Text("暂未导入自定义词库。导入后的词库会安全挂载在雾凇词库之外，并完整保留你的个人词频。")
+              .font(.caption)
+              .foregroundColor(.secondary)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(8)
+          } else {
+            VStack(spacing: 8) {
+              ForEach(store.userDictionaries) { item in
+                HStack(spacing: 10) {
+                  VStack(alignment: .leading, spacing: 2) {
+                    Text(item.displayName)
+                      .font(.body)
+                    Text("\(item.sourceFormat.displayName) · \(item.wordCount) 条词汇 · user_dicts/\(item.id).dict.yaml")
+                      .font(.caption)
+                      .foregroundColor(.secondary)
+                  }
+                  Spacer()
+                  Toggle("", isOn: Binding(
+                    get: { item.enabled },
+                    set: { store.toggleUserDictionary(id: item.id, enabled: $0) }
+                  ))
+                  .toggleStyle(.switch)
+                  .labelsHidden()
+
+                  Button(role: .destructive) {
+                    store.removeUserDictionary(id: item.id)
+                  } label: {
+                    Image(systemName: "trash")
+                  }
+                  .buttonStyle(.borderless)
+                  .help("删除此导入词库")
+                }
+                .padding(.vertical, 2)
+                if item.id != store.userDictionaries.last?.id {
+                  Divider()
+                }
+              }
+            }
+            .padding(8)
+          }
+        }
+      }
+      .padding(.vertical, 8)
+    }
+  }
+
+  private func statusRow(title: String, value: String) -> some View {
+    HStack {
+      Text(title)
+      Spacer()
+      Text(value)
+        .foregroundColor(.secondary)
+    }
+  }
+
+  private func pickDictionaryFile() {
+    let panel = NSOpenPanel()
+    panel.title = "选择要导入的词库文件（.dict.yaml / .txt / .scel）"
+    let yamlType = UTType(filenameExtension: "yaml") ?? .plainText
+    let scelType = UTType(filenameExtension: "scel") ?? .data
+    panel.allowedContentTypes = [yamlType, .plainText, scelType]
+    panel.allowsMultipleSelection = false
+    panel.canChooseDirectories = false
+    if panel.runModal() == .OK, let url = panel.url {
+      store.validateDictionaryFile(at: url)
+    }
+  }
+
+  private func pickGrammarFile() {
+    let panel = NSOpenPanel()
+    panel.title = "选择要导入的语言语法模型（.gram）"
+    let gramType = UTType(filenameExtension: "gram") ?? .data
+    panel.allowedContentTypes = [gramType]
+    panel.allowsMultipleSelection = false
+    panel.canChooseDirectories = false
+    if panel.runModal() == .OK, let url = panel.url {
+      store.validateGrammarFile(at: url)
+    }
+  }
+}
+
+private struct SquirrelDictValidationSheet: View {
+  let result: SquirrelDictValidationResult
+  @ObservedObject var store: SquirrelPreferencesStore
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 8) {
+        Image(systemName: result.isValid ? "checkmark.seal.fill" : "xmark.octagon.fill")
+          .font(.title2)
+          .foregroundColor(result.isValid ? .green : .red)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(result.isValid ? "词库合规校验通过" : "词库文件不合规，已拦截导入")
+            .font(.headline)
+          Text("\(result.sourceURL.lastPathComponent) · \(result.format.displayName)")
+            .font(.caption)
+            .foregroundColor(.secondary)
+        }
+        Spacer()
+      }
+
+      Divider()
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 10) {
+          if result.isValid {
+            HStack(spacing: 16) {
+              Label("词库名称：\(result.suggestedName)", systemImage: "tag")
+              Label("有效词条：\(result.validEntryCount) 条", systemImage: "text.word.spacing")
+            }
+            .font(.callout)
+          }
+
+          if !result.errors.isEmpty {
+            GroupBox("不合规错误（共 \(result.errors.count) 项）") {
+              VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(result.errors.enumerated()), id: \.offset) { _, err in
+                  Text("• \(err)")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+              }
+              .padding(6)
+            }
+          }
+
+          if !result.warnings.isEmpty {
+            GroupBox("提示信息") {
+              VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(result.warnings.enumerated()), id: \.offset) { _, warn in
+                  Text("• \(warn)")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+              }
+              .padding(6)
+            }
+          }
+
+          if !result.previewSamples.isEmpty {
+            GroupBox("解析词条预览（前 \(result.previewSamples.count) 条）") {
+              VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(result.previewSamples.enumerated()), id: \.offset) { idx, item in
+                  HStack {
+                    Text("\(idx + 1).")
+                      .foregroundColor(.secondary)
+                      .frame(width: 22, alignment: .trailing)
+                    Text(item.word)
+                      .fontWeight(.medium)
+                    if let pinyin = item.pinyin {
+                      Text(pinyin)
+                        .foregroundColor(.secondary)
+                    } else {
+                      Text("（自动注音）")
+                        .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    if let weight = item.weight {
+                      Text("权重 \(weight)")
+                        .foregroundColor(.secondary)
+                    }
+                  }
+                  .font(.system(.caption, design: .monospaced))
+                }
+              }
+              .padding(6)
+            }
+          }
+        }
+      }
+
+      Divider()
+
+      HStack {
+        Button("取消") {
+          store.pendingValidationResult = nil
+        }
+        Spacer()
+        if result.isValid {
+          Button("确认导入并重新部署") {
+            store.confirmImportPendingDictionary()
+          }
+          .keyboardShortcut(.defaultAction)
+          .disabled(store.isSaving)
+        }
+      }
+    }
+    .padding(16)
+    .frame(width: 520, height: 420)
+  }
+}
+
+private struct SquirrelGrammarValidationSheet: View {
+  let result: SquirrelGrammarValidationResult
+  @ObservedObject var store: SquirrelPreferencesStore
+
+  var body: some View {
+    let sizeText = ByteCountFormatter.string(fromByteCount: result.fileSizeBytes, countStyle: .file)
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 8) {
+        Image(systemName: result.isValid ? "checkmark.seal.fill" : "xmark.octagon.fill")
+          .font(.title2)
+          .foregroundColor(result.isValid ? .green : .red)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(result.isValid ? "语法模型合规校验通过" : "语法模型文件不合规，已拦截导入")
+            .font(.headline)
+          Text(result.sourceURL.lastPathComponent)
+            .font(.caption)
+            .foregroundColor(.secondary)
+        }
+        Spacer()
+      }
+
+      Divider()
+
+      VStack(alignment: .leading, spacing: 10) {
+        if result.isValid {
+          GroupBox("模型信息") {
+            VStack(spacing: 6) {
+              infoRow(title: "文件头格式", value: result.formatVersion)
+              infoRow(title: "模型标识", value: result.languageName)
+              infoRow(title: "文件大小", value: sizeText)
+              infoRow(title: "安装位置", value: "~/Library/RimeExpanded/\(result.languageName).gram")
+            }
+            .padding(6)
+          }
+        }
+
+        if !result.errors.isEmpty {
+          GroupBox("不合规错误") {
+            VStack(alignment: .leading, spacing: 4) {
+              ForEach(Array(result.errors.enumerated()), id: \.offset) { _, err in
+                Text("• \(err)")
+                  .font(.caption)
+                  .foregroundColor(.red)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              }
+            }
+            .padding(6)
+          }
+        }
+
+        if !result.warnings.isEmpty {
+          GroupBox("提示信息") {
+            VStack(alignment: .leading, spacing: 4) {
+              ForEach(Array(result.warnings.enumerated()), id: \.offset) { _, warn in
+                Text("• \(warn)")
+                  .font(.caption)
+                  .foregroundColor(.orange)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              }
+            }
+            .padding(6)
+          }
+        }
+      }
+
+      Spacer()
+      Divider()
+
+      HStack {
+        Button("取消") {
+          store.pendingGrammarValidation = nil
+        }
+        Spacer()
+        if result.isValid {
+          Button("确认导入并重新部署") {
+            store.confirmImportPendingGrammar()
+          }
+          .keyboardShortcut(.defaultAction)
+          .disabled(store.isSaving)
+        }
+      }
+    }
+    .padding(16)
+    .frame(width: 480, height: 340)
+  }
+
+  private func infoRow(title: String, value: String) -> some View {
+    HStack {
+      Text(title)
+        .font(.caption)
+      Spacer()
+      Text(value)
+        .font(.system(.caption, design: .monospaced))
+        .foregroundColor(.secondary)
     }
   }
 }

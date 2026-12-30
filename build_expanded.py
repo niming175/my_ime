@@ -1,21 +1,60 @@
+import argparse
 import plistlib
+import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
+
+parser = argparse.ArgumentParser(description="构建鼠须管·展开版")
+parser.add_argument("--pkg", action="store_true", help="同时内置 ~/RimeIce 词库、预编译并生成 build/SquirrelExpanded.pkg")
+parser.add_argument("--no-gram", action="store_true", help="无语法模型编译（跳过语法模型下载与打包）")
+parser.add_argument("--update-gram", action="store_true", help="编译前拉取最新语法模型覆盖本地缓存（默认仅使用本地已有缓存）")
+args = parser.parse_args()
 
 root = Path(__file__).resolve().parent
 base = Path("/Library/Input Methods/Squirrel.app/Contents")
 app = root / "build" / "SquirrelExpanded.app"
 out = app / "Contents"
+gram_file_name = "zh-hans-t-essay-bgc.gram"
+gram_url = f"https://github.com/lotem/rime-octagram-data/raw/hans/{gram_file_name}"
+lite_gram = root / "assets" / gram_file_name
 sdk = Path("/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk")
 swift = "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
 info = plistlib.loads((base / "Info.plist").read_bytes())
-if info["CFBundleVersion"] != "1.1.2" or app.exists():
-    raise SystemExit("需要鼠须管 1.1.2，且输出目录不能已存在")
+if info["CFBundleVersion"] != "1.1.2":
+    raise SystemExit("需要鼠须管 1.1.2")
+if app.exists():
+    shutil.rmtree(app)
 
 def run(*args):
     return subprocess.check_output(args)
 
+def ensure_grammar_model():
+    if args.no_gram:
+        print("已启用 --no-gram：跳过语法模型加载")
+        return None
+    if lite_gram.is_file() and not args.update_gram:
+        print(f"使用本地缓存语法模型: {lite_gram}")
+        return lite_gram
+    lite_gram.parent.mkdir(parents=True, exist_ok=True)
+    tmp_file = lite_gram.with_suffix(".gram.tmp")
+    try:
+        print(f"正在拉取语法模型: {gram_url}")
+        subprocess.check_call(
+            ["curl", "-fL", "--connect-timeout", "15", "--max-time", "120", gram_url, "-o", str(tmp_file)]
+        )
+        header = tmp_file.read_bytes()[:32]
+        if not header.startswith(b"Rime::Grammar/"):
+            raise RuntimeError("文件头校验失败（非有效的 Rime::Grammar 模型）")
+        tmp_file.replace(lite_gram)
+        print(f"语法模型已保存到: {lite_gram}")
+        return lite_gram
+    except Exception as err:
+        tmp_file.unlink(missing_ok=True)
+        raise SystemExit(f"加载语法模型失败: {err}（如需无语法模型编译，请添加 --no-gram 参数）")
+
+selected_gram = ensure_grammar_model()
 lib = base / "Frameworks/librime.1.dylib"
 plugins = base / "Frameworks/rime-plugins"
 for binary in [lib, *plugins.glob("*.dylib")]:
@@ -32,8 +71,41 @@ run(swift, "-O", "-swift-version", "5", "-enable-bare-slash-regex",
 (out / "Frameworks").mkdir()
 shutil.copy2(lib, out / "Frameworks")
 shutil.copytree(plugins, out / "Frameworks/rime-plugins")
-for folder in ["Resources", "SharedSupport"]:
-    shutil.copytree(base / folder, out / folder, symlinks=True)
+shutil.copytree(base / "Resources", out / "Resources", symlinks=True)
+shared = out / "SharedSupport"
+if args.pkg:
+    rime_ice = Path.home() / "RimeIce"
+    if not rime_ice.is_dir():
+        raise SystemExit(f"未找到词库目录: {rime_ice}")
+    ignore = shutil.ignore_patterns(".DS_Store", "__pycache__", "build", "*.userdb", "*.gram", "installation.yaml", "user.yaml")
+    shutil.copytree(base / "SharedSupport", shared, symlinks=True, ignore=ignore)
+    skip_names = {"vendor", "build", "installation.yaml", "user.yaml", ".DS_Store"}
+    for item in sorted(rime_ice.iterdir()):
+        if item.name in skip_names or item.name.endswith(".userdb") or item.suffix == ".gram":
+            continue
+        target = shared / item.name
+        if item.is_dir():
+            if item.name == "opencc":
+                shutil.copytree(item, target, dirs_exist_ok=True, symlinks=False, ignore=ignore)
+            else:
+                if target.exists():
+                    shutil.rmtree(target)
+                shutil.copytree(item, target, symlinks=False, ignore=ignore)
+        elif item.is_file():
+            shutil.copy2(item, target)
+else:
+    shutil.copytree(base / "SharedSupport", shared, symlinks=True)
+rime_ice_custom = shared / "rime_ice.custom.yaml"
+if selected_gram is not None:
+    shutil.copy2(selected_gram, shared / selected_gram.name)
+    if args.pkg and rime_ice_custom.is_file():
+        text = rime_ice_custom.read_text(encoding="utf-8")
+        rime_ice_custom.write_text(re.sub(r"(language:\s*)[^\s#]+", rf"\g<1>{selected_gram.stem}", text), encoding="utf-8")
+elif args.pkg and rime_ice_custom.is_file():
+    # 无语法模型打包时移除 grammar 区块，避免部署告警
+    text = rime_ice_custom.read_text(encoding="utf-8")
+    cleaned = re.sub(r"(?m)^  grammar:\n(?:    .*\n)*", "", text)
+    rime_ice_custom.write_text(cleaned, encoding="utf-8")
 for name in ("sogou_watermark.png", "sogou_watermark@2x.png"):
     shutil.copyfile(root / "resources" / name, out / "Resources" / name)
 
@@ -52,7 +124,62 @@ for path in (out / "Resources").glob("*.lproj/InfoPlist.strings"):
         if key.startswith(new) or key in ("CFBundleDisplayName", "CFBundleName"):
             names[key] += " Expanded" if path.parent.name == "en.lproj" else "·展开版"
     path.write_bytes(plistlib.dumps(names, fmt=plistlib.FMT_BINARY))
+if args.pkg:
+    subprocess.check_call([str(out / "MacOS/Squirrel"), "--build"], cwd=shared)
+    for name in ("installation.yaml", "user.yaml"):
+        (shared / name).unlink(missing_ok=True)
+    for userdb in shared.glob("*.userdb"):
+        shutil.rmtree(userdb)
 run("codesign", "--sign", "-", app)
 run("codesign", "--verify", "--deep", "--strict", app)
 run(out / "MacOS/Squirrel", "--help")
 print(app)
+
+if args.pkg:
+    pkg_out = root / "build" / "SquirrelExpanded.pkg"
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        pkg_root = tmp_dir / "root"
+        scripts_dir = tmp_dir / "scripts"
+        pkg_root.mkdir()
+        scripts_dir.mkdir()
+        subprocess.check_call(["ditto", str(app), str(pkg_root / "SquirrelExpanded.app")])
+        (tmp_dir / "PackageInfo").write_text('<?xml version="1.0" encoding="utf-8" standalone="no"?>\n<pkg-info postinstall-action="logout"/>\n', encoding="utf-8")
+        (tmp_dir / "component.plist").write_bytes(plistlib.dumps([{
+            "RootRelativeBundlePath": "SquirrelExpanded.app",
+            "BundleHasStrictIdentifier": False,
+            "BundleIsRelocatable": False,
+            "BundleIsVersionChecked": True,
+            "BundleOverwriteAction": "upgrade",
+        }]))
+        postinstall = scripts_dir / "postinstall"
+        postinstall.write_text(
+            "#!/bin/bash\nset -e\n"
+            'login_user=$(/usr/bin/stat -f%Su /dev/console)\n'
+            'install_dir="${DSTROOT:-${2:-/Library/Input Methods}}"\n'
+            'app="${install_dir}/SquirrelExpanded.app"\n'
+            'exe="${app}/Contents/MacOS/Squirrel"\n'
+            'if [ -n "${login_user}" ] && [ "${login_user}" != "root" ]; then\n'
+            '  /usr/bin/sudo -u "${login_user}" "${exe}" --quit >/dev/null 2>&1 || true\n'
+            '  /usr/bin/pkill -u "${login_user}" -f "SquirrelExpanded\\.app/Contents/MacOS/Squirrel" >/dev/null 2>&1 || true\n'
+            '  user_home=$(/usr/bin/dscl . -read "/Users/${login_user}" NFSHomeDirectory 2>/dev/null | /usr/bin/awk \'{print $2}\')\n'
+            '  if [ -n "${user_home}" ] && [ -f "${app}/Contents/SharedSupport/lua/lunar.db" ] && [ ! -e "${user_home}/Library/RimeExpanded/lua/lunar.db" ]; then\n'
+            '    /usr/bin/sudo -u "${login_user}" /bin/mkdir -p "${user_home}/Library/RimeExpanded/lua"\n'
+            '    /usr/bin/sudo -u "${login_user}" /bin/cp "${app}/Contents/SharedSupport/lua/lunar.db" "${user_home}/Library/RimeExpanded/lua/lunar.db"\n'
+            '  fi\nfi\n'
+            '"${exe}" --register-input-source || true\n'
+            'if [ -n "${login_user}" ] && [ "${login_user}" != "root" ]; then\n'
+            '  /usr/bin/sudo -u "${login_user}" "${exe}" --register-input-source >/dev/null 2>&1 || true\n'
+            '  /usr/bin/sudo -u "${login_user}" "${exe}" --enable-input-source >/dev/null 2>&1 || true\n'
+            '  /usr/bin/sudo -u "${login_user}" "${exe}" --select-input-source >/dev/null 2>&1 || true\n'
+            'fi\n',
+            encoding="utf-8",
+        )
+        postinstall.chmod(0o755)
+        subprocess.check_call([
+            "pkgbuild", "--info", str(tmp_dir / "PackageInfo"), "--root", str(pkg_root),
+            "--component-plist", str(tmp_dir / "component.plist"),
+            "--identifier", new, "--version", info["CFBundleVersion"],
+            "--install-location", "/Library/Input Methods", "--scripts", str(scripts_dir), str(pkg_out),
+        ])
+    print(pkg_out)

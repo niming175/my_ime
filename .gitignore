@@ -11,6 +11,7 @@ lib/*
 !lib/.placeholder
 data/opencc/
 data/plum/
+assets/*.gram
 download/
 package/Squirrel*.pkg
 package/sign/*.pem
