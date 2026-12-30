@@ -1,6 +1,8 @@
 import argparse
 from datetime import date
+import hashlib
 import plistlib
+import platform
 import re
 import shutil
 import subprocess
@@ -8,15 +10,18 @@ import tempfile
 from pathlib import Path
 
 parser = argparse.ArgumentParser(description="构建鼠须管·展开版")
-parser.add_argument("--pkg", action="store_true", help="同时内置 ~/RimeIce 词库、预编译并生成 build/SquirrelExpanded.pkg")
+parser.add_argument("--pkg", action="store_true", help="同时内置 ~/RimeIce 词库、预编译并生成规范命名的 Release .pkg 与 SHA256SUMS.txt")
 parser.add_argument("--no-gram", action="store_true", help="无语法模型编译（跳过语法模型下载与打包）")
 parser.add_argument("--update-gram", action="store_true", help="编译前拉取最新语法模型覆盖本地缓存（默认仅使用本地已有缓存）")
 parser.add_argument("--version", help="覆盖构建版本号（默认读取最新 git tag，无 tag 时为 v0.00）")
+parser.add_argument("--arch", choices=["universal", "x86_64", "arm64", "split"], default="universal",
+                    help="目标架构：universal(双芯片通用，默认) | x86_64 | arm64 | split(同时产出 x86_64 和 arm64 两个独立 pkg)")
 args = parser.parse_args()
 
 root = Path(__file__).resolve().parent
 base = Path("/Library/Input Methods/Squirrel.app/Contents")
 app = root / "build" / "SquirrelExpanded.app"
+release_dir = root / "build" / "release"
 out = app / "Contents"
 gram_file_name = "zh-hans-t-essay-bgc.gram"
 gram_url = f"https://github.com/lotem/rime-octagram-data/raw/hans/{gram_file_name}"
@@ -81,14 +86,35 @@ plugins = base / "Frameworks/rime-plugins"
 for binary in [lib, *plugins.glob("*.dylib")]:
     run("codesign", "--verify", binary)
 (out / "MacOS").mkdir(parents=True)
-run(swift, "-O", "-swift-version", "5", "-enable-bare-slash-regex",
-    "-sdk", sdk, "-target", "x86_64-apple-macosx13.0", "-module-name", "Squirrel",
-    "-I", root / "librime/src", "-I", root / "librime/include",
-    "-Xcc", "-isystem", "-Xcc", sdk / "System/Library/Frameworks/Tk.framework/Headers",
-    "-import-objc-header", root / "sources/Squirrel-Bridging-Header.h",
-    *sorted((root / "sources").glob("*.swift")), lib,
-    "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
-    "-o", out / "MacOS/Squirrel")
+
+swift_sources = sorted((root / "sources").glob("*.swift"))
+def compile_slice(arch_name, dest_path):
+    print(f"正在编译 {arch_name} 架构二进制...")
+    run(swift, "-O", "-swift-version", "5", "-enable-bare-slash-regex",
+        "-sdk", sdk, "-target", f"{arch_name}-apple-macosx13.0", "-module-name", "Squirrel",
+        "-I", root / "librime/src", "-I", root / "librime/include",
+        "-Xcc", "-isystem", "-Xcc", sdk / "System/Library/Frameworks/Tk.framework/Headers",
+        "-import-objc-header", root / "sources/Squirrel-Bridging-Header.h",
+        *swift_sources, lib,
+        "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
+        "-o", dest_path)
+
+slice_tmp = Path(tempfile.mkdtemp(prefix="squirrel_slices_"))
+compiled_slices = {}
+target_slices = ["x86_64", "arm64"] if args.arch in ("universal", "split") else [args.arch]
+for slice_arch in target_slices:
+    slice_bin = slice_tmp / f"Squirrel-{slice_arch}"
+    compile_slice(slice_arch, slice_bin)
+    compiled_slices[slice_arch] = slice_bin
+
+exe_path = out / "MacOS/Squirrel"
+if len(target_slices) == 2:
+    run("lipo", "-create", compiled_slices["x86_64"], compiled_slices["arm64"], "-output", exe_path)
+else:
+    shutil.copy2(compiled_slices[target_slices[0]], exe_path)
+exe_path.chmod(0o755)
+print(run("lipo", "-info", exe_path).decode().strip())
+run("lipo", exe_path, "-verify_arch", *target_slices)
 (out / "Frameworks").mkdir()
 shutil.copy2(lib, out / "Frameworks")
 shutil.copytree(plugins, out / "Frameworks/rime-plugins")
@@ -166,27 +192,35 @@ for path in (out / "Resources").glob("*.lproj/InfoPlist.strings"):
             names[key] += " Expanded" if path.parent.name == "en.lproj" else "·展开版"
     path.write_bytes(plistlib.dumps(names, fmt=plistlib.FMT_BINARY))
 if args.pkg:
-    subprocess.check_call([str(out / "MacOS/Squirrel"), "--build"], cwd=shared)
+    host_arch = platform.machine()
+    builder_exe = exe_path if host_arch in target_slices else (base / "MacOS/Squirrel")
+    subprocess.check_call([str(builder_exe), "--build"], cwd=shared)
     for name in ("installation.yaml", "user.yaml"):
         (shared / name).unlink(missing_ok=True)
     for userdb in shared.glob("*.userdb"):
         shutil.rmtree(userdb)
 run("codesign", "--sign", "-", app)
 run("codesign", "--verify", "--deep", "--strict", app)
-print(run(out / "MacOS/Squirrel", "--version").decode().strip())
-run(out / "MacOS/Squirrel", "--help")
+if platform.machine() in target_slices:
+    print(run(exe_path, "--version").decode().strip())
+    run(exe_path, "--help")
 print(app)
 
-if args.pkg:
-    pkg_out = root / "build" / "SquirrelExpanded.pkg"
+def make_release_pkg(source_app, pkg_out, override_binary=None):
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         pkg_root = tmp_dir / "root"
         scripts_dir = tmp_dir / "scripts"
         pkg_root.mkdir()
         scripts_dir.mkdir()
-        subprocess.check_call(["ditto", str(app), str(pkg_root / "SquirrelExpanded.app")])
-        (tmp_dir / "PackageInfo").write_text('<?xml version="1.0" encoding="utf-8" standalone="no"?>\n<pkg-info postinstall-action="logout"/>\n', encoding="utf-8")
+        staged_app = pkg_root / "SquirrelExpanded.app"
+        subprocess.check_call(["ditto", str(source_app), str(staged_app)])
+        if override_binary is not None:
+            staged_exe = staged_app / "Contents/MacOS/Squirrel"
+            shutil.copy2(override_binary, staged_exe)
+            staged_exe.chmod(0o755)
+            run("codesign", "--force", "--sign", "-", staged_app)
+            run("codesign", "--verify", "--deep", "--strict", staged_app)
         (tmp_dir / "component.plist").write_bytes(plistlib.dumps([{
             "RootRelativeBundlePath": "SquirrelExpanded.app",
             "BundleHasStrictIdentifier": False,
@@ -201,27 +235,65 @@ if args.pkg:
             'install_dir="${DSTROOT:-${2:-/Library/Input Methods}}"\n'
             'app="${install_dir}/SquirrelExpanded.app"\n'
             'exe="${app}/Contents/MacOS/Squirrel"\n'
+            'lsreg="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"\n'
             'if [ -n "${login_user}" ] && [ "${login_user}" != "root" ]; then\n'
-            '  /usr/bin/sudo -u "${login_user}" "${exe}" --quit >/dev/null 2>&1 || true\n'
+            '  login_uid=$(/usr/bin/id -u "${login_user}" 2>/dev/null || true)\n'
+            '  if [ -n "${login_uid}" ]; then\n'
+            '    /bin/launchctl asuser "${login_uid}" /usr/bin/sudo -u "${login_user}" "${exe}" --quit >/dev/null 2>&1 || true\n'
+            '  fi\n'
             '  /usr/bin/pkill -u "${login_user}" -f "SquirrelExpanded\\.app/Contents/MacOS/Squirrel" >/dev/null 2>&1 || true\n'
             '  user_home=$(/usr/bin/dscl . -read "/Users/${login_user}" NFSHomeDirectory 2>/dev/null | /usr/bin/awk \'{print $2}\')\n'
             '  if [ -n "${user_home}" ] && [ -f "${app}/Contents/SharedSupport/lua/lunar.db" ] && [ ! -e "${user_home}/Library/RimeExpanded/lua/lunar.db" ]; then\n'
             '    /usr/bin/sudo -u "${login_user}" /bin/mkdir -p "${user_home}/Library/RimeExpanded/lua"\n'
             '    /usr/bin/sudo -u "${login_user}" /bin/cp "${app}/Contents/SharedSupport/lua/lunar.db" "${user_home}/Library/RimeExpanded/lua/lunar.db"\n'
             '  fi\nfi\n'
-            '"${exe}" --register-input-source || true\n'
-            'if [ -n "${login_user}" ] && [ "${login_user}" != "root" ]; then\n'
-            '  /usr/bin/sudo -u "${login_user}" "${exe}" --register-input-source >/dev/null 2>&1 || true\n'
-            '  /usr/bin/sudo -u "${login_user}" "${exe}" --enable-input-source >/dev/null 2>&1 || true\n'
-            '  /usr/bin/sudo -u "${login_user}" "${exe}" --select-input-source >/dev/null 2>&1 || true\n'
+            'if [ -n "${login_user}" ] && [ "${login_user}" != "root" ] && [ -n "${login_uid}" ]; then\n'
+            '  if [ -x "${lsreg}" ]; then\n'
+            '    /bin/launchctl asuser "${login_uid}" /usr/bin/sudo -u "${login_user}" "${lsreg}" -f "${app}" >/dev/null 2>&1 || true\n'
+            '  fi\n'
+            '  /bin/launchctl asuser "${login_uid}" /usr/bin/sudo -u "${login_user}" "${exe}" --register-input-source >/dev/null 2>&1 || true\n'
+            '  /bin/launchctl asuser "${login_uid}" /usr/bin/sudo -u "${login_user}" "${exe}" --enable-input-source >/dev/null 2>&1 || true\n'
+            '  /bin/launchctl asuser "${login_uid}" /usr/bin/sudo -u "${login_user}" "${exe}" --select-input-source >/dev/null 2>&1 || true\n'
+            'else\n'
+            '  "${exe}" --register-input-source >/dev/null 2>&1 || true\n'
             'fi\n',
             encoding="utf-8",
         )
         postinstall.chmod(0o755)
         subprocess.check_call([
-            "pkgbuild", "--info", str(tmp_dir / "PackageInfo"), "--root", str(pkg_root),
+            "pkgbuild", "--root", str(pkg_root),
             "--component-plist", str(tmp_dir / "component.plist"),
             "--identifier", new, "--version", numeric_version,
             "--install-location", "/Library/Input Methods", "--scripts", str(scripts_dir), str(pkg_out),
         ])
-    print(pkg_out)
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+try:
+    if args.pkg:
+        if release_dir.exists():
+            shutil.rmtree(release_dir)
+        release_dir.mkdir(parents=True)
+        safe_ver = re.sub(r"[^A-Za-z0-9._-]", "-", display_version)
+        pkg_files = []
+        if args.arch == "split":
+            for slice_arch in ("x86_64", "arm64"):
+                pkg_path = release_dir / f"MyIME-{safe_ver}-macos-{slice_arch}.pkg"
+                make_release_pkg(app, pkg_path, override_binary=compiled_slices[slice_arch])
+                pkg_files.append(pkg_path)
+        else:
+            pkg_path = release_dir / f"MyIME-{safe_ver}-macos-{args.arch}.pkg"
+            make_release_pkg(app, pkg_path)
+            pkg_files.append(pkg_path)
+        sums_path = release_dir / "SHA256SUMS.txt"
+        sums_lines = [f"{sha256_file(p)}  {p.name}\n" for p in pkg_files]
+        sums_path.write_text("".join(sums_lines), encoding="utf-8")
+        for p in [*pkg_files, sums_path]:
+            print(p)
+finally:
+    shutil.rmtree(slice_tmp, ignore_errors=True)
