@@ -36,6 +36,8 @@ struct SquirrelUIPreferences: Codable, Equatable {
   var candidateListLayout: String?
   var inlinePreedit: Bool?
   var translucency: Bool?
+  var backgroundOpacity: Double?
+  var blurStrength: Double?
   var showPaging: Bool?
   var showSogouWatermark: Bool?
   var backgroundImageEnabled: Bool?
@@ -205,6 +207,8 @@ final class SquirrelPreferencesStore: ObservableObject {
   @Published var candidateListLayout: String = "linear"
   @Published var inlinePreedit: Bool = true
   @Published var translucency: Bool = false
+  @Published var backgroundOpacity: Double = 0.58
+  @Published var blurStrength: Double = 0.8
   @Published var showPaging: Bool = true
   @Published var backgroundImageEnabled: Bool = false
   @Published var backgroundImagePath: String = SquirrelBackgroundImageHelper.builtinSogou
@@ -296,6 +300,8 @@ final class SquirrelPreferencesStore: ObservableObject {
       candidateListLayout = uiPrefs.candidateListLayout ?? baseLayout
       inlinePreedit = uiPrefs.inlinePreedit ?? activeScheme?.inlinePreedit ?? config.getBool("style/inline_preedit") ?? true
       translucency = uiPrefs.translucency ?? activeScheme?.translucency ?? config.getBool("style/translucency") ?? false
+      backgroundOpacity = uiPrefs.backgroundOpacity ?? 0.58
+      blurStrength = uiPrefs.blurStrength ?? 0.8
       showPaging = uiPrefs.showPaging ?? activeScheme?.showPaging ?? config.getBool("style/show_paging") ?? false
       let defaultBg = activeScheme?.backgroundImage ?? config.getString("style/background_image")
       if let enabled = uiPrefs.backgroundImageEnabled {
@@ -474,6 +480,8 @@ final class SquirrelPreferencesStore: ObservableObject {
       prefs.candidateListLayout = candidateListLayout
       prefs.inlinePreedit = inlinePreedit
       prefs.translucency = translucency
+      prefs.backgroundOpacity = backgroundOpacity
+      prefs.blurStrength = blurStrength
       prefs.showPaging = showPaging
       prefs.backgroundImageEnabled = backgroundImageEnabled
       prefs.backgroundImagePath = backgroundImagePath

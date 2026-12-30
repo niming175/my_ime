@@ -257,7 +257,19 @@ final class SquirrelView: NSView {
       }
     }
     let panelLayer = shapeFromPath(path: backPath)
-    panelLayer.fillColor = theme.backgroundColor.cgColor
+    let panelBackColor: NSColor
+    if theme.translucency {
+      if let customOpacity = theme.backgroundOpacity {
+        panelBackColor = theme.backgroundColor.withAlphaComponent(customOpacity)
+      } else if theme.backgroundColor.alphaComponent > 0.85 {
+        panelBackColor = theme.backgroundColor.withAlphaComponent(0.58)
+      } else {
+        panelBackColor = theme.backgroundColor
+      }
+    } else {
+      panelBackColor = theme.backgroundColor
+    }
+    panelLayer.fillColor = panelBackColor.cgColor
     let panelLayerMask = shapeFromPath(path: backgroundPath)
     panelLayer.mask = panelLayerMask
     self.layer?.addSublayer(panelLayer)

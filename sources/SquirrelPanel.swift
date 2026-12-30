@@ -32,6 +32,8 @@ final class SquirrelPanel: NSPanel {
   private var page: Int = 0
   private var lastPage: Bool = true
   private var pagingUp: Bool?
+  private var cachedMaskRadius: CGFloat = -1
+  private var cachedMaskImage: NSImage?
 
   init(position: NSRect) {
     self.position = position
@@ -46,7 +48,6 @@ final class SquirrelPanel: NSPanel {
     back.material = .hudWindow
     back.state = .active
     back.wantsLayer = true
-    back.layer?.mask = view.shape
     let contentView = NSView()
     contentView.addSubview(back)
     contentView.addSubview(view)
@@ -482,9 +483,19 @@ private extension SquirrelPanel {
     view.textView.frame.size.width -= pagingWidth
     view.textView.textContainerInset = inset
 
-    if theme.translucency {
+    if theme.translucency && theme.blurStrength > 0.01 {
       back.frame = contentView!.bounds
-      back.appearance = NSApp.effectiveAppearance
+      back.maskImage = roundedMaskImage(cornerRadius: theme.cornerRadius)
+      back.material = theme.blurStrength >= 0.67
+        ? .hudWindow
+        : (theme.blurStrength >= 0.34 ? .popover : .underWindowBackground)
+      back.alphaValue = theme.blurStrength
+      if let rgb = theme.backgroundColor.usingColorSpace(.sRGB), rgb.alphaComponent > 0.05 {
+        let luminance = 0.299 * rgb.redComponent + 0.587 * rgb.greenComponent + 0.114 * rgb.blueComponent
+        back.appearance = NSAppearance(named: luminance > 0.5 ? .aqua : .darkAqua)
+      } else {
+        back.appearance = NSApp.effectiveAppearance
+      }
       back.isHidden = false
     } else {
       back.isHidden = true
@@ -528,5 +539,24 @@ private extension SquirrelPanel {
     let startPos = range.lowerBound.utf16Offset(in: string)
     let endPos = range.upperBound.utf16Offset(in: string)
     return NSRange(location: startPos, length: endPos - startPos)
+  }
+
+  func roundedMaskImage(cornerRadius: CGFloat) -> NSImage {
+    let radius = max(0, cornerRadius)
+    if let cachedMaskImage, abs(cachedMaskRadius - radius) < 0.01 {
+      return cachedMaskImage
+    }
+    let edge = max(2, ceil(radius) * 2 + 2)
+    let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
+      NSColor.black.setFill()
+      NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+      return true
+    }
+    let cap = ceil(radius)
+    image.capInsets = NSEdgeInsets(top: cap, left: cap, bottom: cap, right: cap)
+    image.resizingMode = .stretch
+    cachedMaskRadius = radius
+    cachedMaskImage = image
+    return image
   }
 }

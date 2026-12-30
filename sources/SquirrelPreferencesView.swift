@@ -178,7 +178,15 @@ private struct SquirrelCandidatePreviewCard: View {
 
       ZStack {
         RoundedRectangle(cornerRadius: 10)
-          .fill(previewDarkMode ? Color(white: 0.14) : Color(white: 0.94))
+          .fill(
+            store.translucency
+              ? AnyShapeStyle(LinearGradient(
+                  colors: previewDarkMode
+                    ? [.indigo.opacity(0.45), .teal.opacity(0.35), .purple.opacity(0.4)]
+                    : [.orange.opacity(0.22), .blue.opacity(0.2), .pink.opacity(0.2)],
+                  startPoint: .topLeading, endPoint: .bottomTrailing))
+              : AnyShapeStyle(previewDarkMode ? Color(white: 0.14) : Color(white: 0.94))
+          )
           .frame(minHeight: showExpanded ? 148 : (isLinear ? 78 : 148))
 
         VStack(alignment: .leading, spacing: 6) {
@@ -220,8 +228,13 @@ private struct SquirrelCandidatePreviewCard: View {
         .padding(.vertical, max(6, 6 + store.borderHeight))
         .background(
           ZStack {
+            if store.translucency && store.blurStrength > 0.01 {
+              RoundedRectangle(cornerRadius: CGFloat(max(0, store.cornerRadius)))
+                .fill(.ultraThinMaterial)
+                .opacity(store.blurStrength)
+            }
             RoundedRectangle(cornerRadius: CGFloat(max(0, store.cornerRadius)))
-              .fill(Color(nsColor: palette.backColor).opacity(store.translucency ? 0.85 : 1.0))
+              .fill(Color(nsColor: palette.backColor).opacity(store.translucency ? store.backgroundOpacity : 1.0))
             if let bgInfo {
               GeometryReader { proxy in
                 let rect = SquirrelBackgroundImageHelper.frame(
@@ -407,6 +420,20 @@ private struct SquirrelAppearanceTab: View {
               Toggle("显示翻页箭头", isOn: $store.showPaging)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if store.translucency {
+              HStack {
+                Text("背景透明度").frame(width: 96, alignment: .leading)
+                Slider(value: Binding(get: { 1.0 - store.backgroundOpacity }, set: { store.backgroundOpacity = max(0, min(1, 1.0 - $0)) }), in: 0...1, step: 0.05)
+                Text("\(Int(round((1.0 - store.backgroundOpacity) * 100)))%")
+                  .font(.system(.caption, design: .monospaced)).frame(width: 48, alignment: .trailing)
+              }
+              HStack {
+                Text("磨砂度").frame(width: 96, alignment: .leading)
+                Slider(value: $store.blurStrength, in: 0...1, step: 0.05)
+                Text("\(Int(round(store.blurStrength * 100)))%")
+                  .font(.system(.caption, design: .monospaced)).frame(width: 48, alignment: .trailing)
+              }
+            }
 
             sliderRow(title: "窗口圆角", value: $store.cornerRadius, range: 0...20, unit: "pt")
             sliderRow(title: "窗口阴影", value: $store.shadowSize, range: 0...16, unit: "pt")

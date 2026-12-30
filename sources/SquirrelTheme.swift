@@ -185,6 +185,8 @@ final class SquirrelTheme {
   private(set) var alpha: CGFloat = 1
 
   private(set) var translucency = false
+  private(set) var backgroundOpacity: CGFloat?
+  private(set) var blurStrength: CGFloat = 0.8
   private(set) var mutualExclusive = false
   private(set) var linear = false
   private(set) var vertical = false
@@ -430,6 +432,8 @@ final class SquirrelTheme {
     }
     inlinePreedit ?= uiPrefs.inlinePreedit
     translucency ?= uiPrefs.translucency
+    backgroundOpacity = uiPrefs.backgroundOpacity.map { max(0, min(1, CGFloat($0))) }
+    blurStrength ?= uiPrefs.blurStrength.map { max(0, min(1, CGFloat($0))) }
     showPaging ?= uiPrefs.showPaging
     if let enabled = uiPrefs.backgroundImageEnabled {
       if enabled {
