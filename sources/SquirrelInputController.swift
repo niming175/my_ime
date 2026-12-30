@@ -287,8 +287,10 @@ final class SquirrelInputController: IMKInputController {
     deploy.keyEquivalentModifierMask = [.control, .option]
     let sync = NSMenuItem(title: NSLocalizedString("Sync user data", comment: "Menu item"), action: #selector(syncUserData), keyEquivalent: "")
     sync.target = self
+    #if !RELEASE_NO_LOGS
     let logDir = NSMenuItem(title: NSLocalizedString("Logs...", comment: "Menu item"), action: #selector(openLogFolder), keyEquivalent: "")
     logDir.target = self
+    #endif
     let setting = NSMenuItem(title: NSLocalizedString("Settings...", comment: "Menu item"), action: #selector(openRimeFolder), keyEquivalent: "")
     setting.target = self
     let wiki = NSMenuItem(title: NSLocalizedString("Rime Wiki...", comment: "Menu item"), action: #selector(openWiki), keyEquivalent: "")
@@ -303,7 +305,9 @@ final class SquirrelInputController: IMKInputController {
     menu.addItem(.separator())
     menu.addItem(deploy)
     menu.addItem(sync)
+    #if !RELEASE_NO_LOGS
     menu.addItem(logDir)
+    #endif
     menu.addItem(setting)
     menu.addItem(wiki)
     menu.addItem(.separator())

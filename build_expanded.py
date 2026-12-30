@@ -90,7 +90,8 @@ for binary in [lib, *plugins.glob("*.dylib")]:
 swift_sources = sorted((root / "sources").glob("*.swift"))
 def compile_slice(arch_name, dest_path):
     print(f"正在编译 {arch_name} 架构二进制...")
-    run(swift, "-O", "-swift-version", "5", "-enable-bare-slash-regex",
+    extra_flags = ["-D", "RELEASE_NO_LOGS"] if args.pkg else []
+    run(swift, "-O", "-swift-version", "5", "-enable-bare-slash-regex", *extra_flags,
         "-sdk", sdk, "-target", f"{arch_name}-apple-macosx13.0", "-module-name", "Squirrel",
         "-I", root / "librime/src", "-I", root / "librime/include",
         "-Xcc", "-isystem", "-Xcc", sdk / "System/Library/Frameworks/Tk.framework/Headers",

@@ -148,7 +148,9 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
 
   func setupRime() {
     createDirIfNotExist(path: SquirrelApp.userDir)
+    #if !RELEASE_NO_LOGS
     createDirIfNotExist(path: SquirrelApp.logDir)
+    #endif
     // swiftlint:disable identifier_name
     let notification_handler: @convention(c) (UnsafeMutableRawPointer?, RimeSessionId, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void = notificationHandler
     let context_object = Unmanaged.passUnretained(self).toOpaque()
@@ -158,7 +160,11 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
     var squirrelTraits = RimeTraits.rimeStructInit()
     squirrelTraits.setCString(Bundle.main.sharedSupportPath!, to: \.shared_data_dir)
     squirrelTraits.setCString(SquirrelApp.userDir.path(), to: \.user_data_dir)
+    #if RELEASE_NO_LOGS
+    squirrelTraits.min_log_level = 3
+    #else
     squirrelTraits.setCString(SquirrelApp.logDir.path(), to: \.log_dir)
+    #endif
     squirrelTraits.setCString("Squirrel", to: \.distribution_code_name)
     squirrelTraits.setCString("鼠鬚管", to: \.distribution_name)
     squirrelTraits.setCString(Bundle.main.object(forInfoDictionaryKey: kCFBundleVersionKey as String) as! String, to: \.distribution_version)
@@ -729,6 +735,9 @@ private extension SquirrelApplicationDelegate {
   }
 
   func logSecureRestore(_ message: String) {
+    #if RELEASE_NO_LOGS
+    return
+    #else
     let logURL = SquirrelApp.logDir.appendingPathComponent("secure_input_restore.log")
     let timestamp = ISO8601DateFormatter().string(from: Date())
     let line = "[\(timestamp)] \(message)\n"
@@ -746,6 +755,7 @@ private extension SquirrelApplicationDelegate {
     } else {
       try? data.write(to: logURL, options: [.atomic])
     }
+    #endif
   }
 }
 
