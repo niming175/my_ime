@@ -6,6 +6,20 @@
 import AppKit
 import SwiftUI
 
+enum SquirrelAutoRestoreMode: String, Codable, CaseIterable {
+  case off
+  case secureOnly
+  case alwaysLock
+
+  var displayName: String {
+    switch self {
+    case .off: return "关闭"
+    case .secureOnly: return "仅密码安全输入后恢复"
+    case .alwaysLock: return "防掉线自动拉回（推荐）"
+    }
+  }
+}
+
 struct SquirrelUIPreferences: Codable, Equatable {
   var lightColorScheme: String?
   var darkColorScheme: String?
@@ -40,6 +54,8 @@ struct SquirrelUIPreferences: Codable, Equatable {
   var commentFontPoint: Double?
 
   var showNotificationsWhen: String?
+  var autoRestoreAfterPassword: Bool?
+  var autoRestoreMode: String?
   var appAsciiModeOverrides: [String: Bool] = [:]
 
   static let fileURL = SquirrelApp.userDir.appendingPathComponent("ui_preferences.json")
@@ -208,6 +224,7 @@ final class SquirrelPreferencesStore: ObservableObject {
 
   // 输入与按键
   @Published var showNotificationsWhen: String = "appropriate"
+  @Published var autoRestoreMode: SquirrelAutoRestoreMode = .alwaysLock
   @Published var engineSettings = SquirrelEngineSettings()
 
   // 应用规则
@@ -303,6 +320,13 @@ final class SquirrelPreferencesStore: ObservableObject {
       commentFontPoint = uiPrefs.commentFontPoint ?? activeScheme?.commentFontPoint ?? config.getDouble("style/comment_font_point").map(Double.init) ?? 14
 
       showNotificationsWhen = uiPrefs.showNotificationsWhen ?? config.getString("show_notifications_when") ?? "appropriate"
+      if let raw = uiPrefs.autoRestoreMode, let mode = SquirrelAutoRestoreMode(rawValue: raw) {
+        autoRestoreMode = mode
+      } else if uiPrefs.autoRestoreAfterPassword == false {
+        autoRestoreMode = .off
+      } else {
+        autoRestoreMode = .alwaysLock
+      }
 
       customColorsEnabled = uiPrefs.customColorsEnabled
       let palette = activeScheme?.palette ?? defaultPalette(dark: false)
@@ -458,6 +482,8 @@ final class SquirrelPreferencesStore: ObservableObject {
       prefs.labelFontPoint = labelFontPoint
       prefs.commentFontPoint = commentFontPoint
       prefs.showNotificationsWhen = showNotificationsWhen
+      prefs.autoRestoreMode = autoRestoreMode.rawValue
+      prefs.autoRestoreAfterPassword = (autoRestoreMode != .off)
 
       var overrides = [String: Bool]()
       for rule in appRules {

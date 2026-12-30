@@ -207,6 +207,7 @@ final class SquirrelInputController: IMKInputController {
   override func activateServer(_ sender: Any!) {
     self.client ?= sender as? IMKTextInput
     Self.activeController = self
+    NSApp.squirrelAppDelegate.noteSquirrelActivated()
     if session != 0 && rimeAPI.find_session(session) {
       NSApp.squirrelAppDelegate.updateTmux(chinese: !rimeAPI.get_option(session, "ascii_mode"))
     }
@@ -239,6 +240,7 @@ final class SquirrelInputController: IMKInputController {
     client = nil
     if Self.activeController === self {
       Self.activeController = nil
+      NSApp.squirrelAppDelegate.noteSquirrelDeactivated()
       DispatchQueue.main.async {
         if Self.activeController == nil {
           NSApp.squirrelAppDelegate.updateTmux(chinese: false)

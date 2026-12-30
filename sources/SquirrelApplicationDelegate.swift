@@ -7,6 +7,7 @@
 
 import UserNotifications
 import AppKit
+import Carbon
 import notify
 
 final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
@@ -17,11 +18,30 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
   var config: SquirrelConfig?
   var panel: SquirrelPanel?
   var enableNotifications = false
+  var autoRestoreMode: SquirrelAutoRestoreMode = .alwaysLock
   private(set) var settingsVersion: Int = 0
   private let tmuxQueue = DispatchQueue(label: "SquirrelExpanded.tmux", qos: .utility)
   private var tmuxToken: Int32 = -1
   private var tmuxChinese: Bool?
   private var preferencesWindowController: SquirrelPreferencesWindowController?
+  private enum SecureInputPhase {
+    case idle
+    case probing
+    case watching
+    case restoring
+    case waitingForFocusChange
+  }
+
+  private var lastSquirrelSourceID: String = SquirrelInstaller.InputMode.primary.rawValue
+  private var wasUsingSquirrel = false
+  private var secureInputPhase: SecureInputPhase = .idle
+  private var secureInputWatchTimer: Timer?
+  private var secureInputWatchStartedAt: Date = .distantPast
+  private var secureInputWatchDeadline: Date = .distantPast
+  private var restoreWorkItems: [DispatchWorkItem] = []
+  private var restoreGraceUntil: Date = .distantPast
+  private var mouseMonitor: Any?
+  private var lastRestoreAttemptAt: Date = .distantPast
 
   func updateTmux(chinese: Bool, force: Bool = false) {
     guard force || tmuxChinese != chinese else { return }
@@ -58,6 +78,7 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
     NotificationCenter.default.removeObserver(self)
     DistributedNotificationCenter.default().removeObserver(self)
     if tmuxToken >= 0 { notify_cancel(tmuxToken) }
+    stopSecureInputWatcher()
     panel?.hide()
   }
 
@@ -159,6 +180,16 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
     let uiPrefs = SquirrelUIPreferences.load()
     let notificationMode = uiPrefs.showNotificationsWhen ?? config!.getString("show_notifications_when")
     enableNotifications = notificationMode != "never"
+    if let raw = uiPrefs.autoRestoreMode, let mode = SquirrelAutoRestoreMode(rawValue: raw) {
+      autoRestoreMode = mode
+    } else if uiPrefs.autoRestoreAfterPassword == false {
+      autoRestoreMode = .off
+    } else {
+      autoRestoreMode = .alwaysLock
+    }
+    if autoRestoreMode == .off {
+      stopSecureInputWatcher()
+    }
     if let panel = panel, let config = self.config {
       panel.load(config: config, forDarkMode: false)
       panel.load(config: config, forDarkMode: true)
@@ -219,10 +250,17 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
   func addObservers() {
     let center = NSWorkspace.shared.notificationCenter
     center.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: nil, using: workspaceWillPowerOff)
+    center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main, using: workspaceDidActivate)
 
     let notifCenter = DistributedNotificationCenter.default()
     notifCenter.addObserver(forName: .init("SquirrelExpandedReloadNotification"), object: nil, queue: nil, using: rimeNeedsReload)
     notifCenter.addObserver(forName: .init("SquirrelExpandedSyncNotification"), object: nil, queue: nil, using: rimeNeedsSync)
+    let tisChanged = Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String)
+    notifCenter.addObserver(forName: tisChanged, object: nil, queue: .main, using: inputSourceDidChange)
+    if let info = currentInputSourceInfo(), isOwnInputSource(info.id) {
+      lastSquirrelSourceID = info.id
+      wasUsingSquirrel = true
+    }
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -313,6 +351,392 @@ private extension SquirrelApplicationDelegate {
       } catch {
         print("Error creating user data directory: \(path.path())")
       }
+    }
+  }
+}
+
+extension SquirrelApplicationDelegate {
+  func noteSquirrelActivated() {
+    if let info = currentInputSourceInfo(), isOwnInputSource(info.id) {
+      lastSquirrelSourceID = info.id
+    }
+    wasUsingSquirrel = true
+    if secureInputPhase != .idle {
+      logSecureRestore("activated -> back on \(lastSquirrelSourceID)")
+      stopSecureInputWatcher()
+    }
+  }
+
+  func noteSquirrelDeactivated() {
+    guard autoRestoreMode != .off, wasUsingSquirrel else { return }
+    if IsSecureEventInputEnabled() {
+      enterWatchingSecureInput(reason: "deactivated_secure")
+    } else if secureInputPhase == .idle {
+      enterProbingSecureInput(reason: "deactivated")
+    }
+  }
+}
+
+private extension SquirrelApplicationDelegate {
+  func isOwnInputSource(_ sourceId: String) -> Bool {
+    guard let bundleId = Bundle.main.bundleIdentifier else { return false }
+    return sourceId == bundleId || sourceId.hasPrefix("\(bundleId).")
+  }
+
+  func inputSourceDidChange(_: Notification) {
+    guard let info = currentInputSourceInfo() else { return }
+    if isOwnInputSource(info.id) {
+      lastSquirrelSourceID = info.id
+      wasUsingSquirrel = true
+      if secureInputPhase != .idle {
+        logSecureRestore("tisChanged -> back on \(info.id)")
+        stopSecureInputWatcher()
+      }
+      return
+    }
+    guard autoRestoreMode != .off else {
+      wasUsingSquirrel = false
+      return
+    }
+    let isLayout = info.type == (kTISTypeKeyboardLayout as String)
+    if IsSecureEventInputEnabled() && (wasUsingSquirrel || secureInputPhase != .idle) {
+      enterWatchingSecureInput(reason: "tis_secure(\(info.id))")
+      return
+    }
+    guard isLayout else {
+      // 用户主动切到了其他第三方输入法（非键盘布局），不干预。
+      wasUsingSquirrel = false
+      stopSecureInputWatcher()
+      return
+    }
+
+    if autoRestoreMode == .alwaysLock {
+      if Date().timeIntervalSince(lastRestoreAttemptAt) < 0.8 {
+        // 刚尝试拉回就被系统弹回 ABC，说明当前焦点正停留在禁止中文的密码框内，暂停重试待焦点变化。
+        enterWaitingForFocusChange(reason: "bounced(\(info.id))")
+      } else if secureInputPhase == .idle || secureInputPhase == .probing {
+        scheduleAlwaysLockRestore(reason: "tis_layout(\(info.id))")
+      } else if secureInputPhase == .restoring && Date() <= restoreGraceUntil {
+        enterWaitingForFocusChange(reason: "restore_bounced(\(info.id))")
+      }
+    } else if wasUsingSquirrel || secureInputPhase != .idle {
+      if secureInputPhase == .idle {
+        enterProbingSecureInput(reason: "tis_layout(\(info.id))")
+      } else if secureInputPhase == .restoring && Date() <= restoreGraceUntil {
+        tryRestoreSquirrelIfNeeded(stage: "tis_bounce")
+      }
+    }
+  }
+
+  func workspaceDidActivate(_: Notification) {
+    guard autoRestoreMode != .off else { return }
+    if secureInputPhase == .watching && !IsSecureEventInputEnabled() {
+      beginMultiStepRestore(reason: "workspace_activate")
+    } else if secureInputPhase == .waitingForFocusChange {
+      scheduleFocusChangeRestore(reason: "workspace_activate")
+    } else if secureInputPhase == .restoring && Date() <= restoreGraceUntil && !IsSecureEventInputEnabled() {
+      tryRestoreSquirrelIfNeeded(stage: "workspace_grace")
+    } else if autoRestoreMode == .alwaysLock && secureInputPhase == .idle && !IsSecureEventInputEnabled() {
+      if let info = currentInputSourceInfo(), !isOwnInputSource(info.id),
+         info.type == (kTISTypeKeyboardLayout as String) {
+        scheduleAlwaysLockRestore(reason: "workspace_layout(\(info.id))")
+      }
+    }
+  }
+
+  func enterProbingSecureInput(reason: String) {
+    removeMouseMonitor()
+    secureInputPhase = .probing
+    secureInputWatchDeadline = Date().addingTimeInterval(2.0)
+    logSecureRestore("probe_start reason=\(reason)")
+    restartTimer(interval: 0.1)
+  }
+
+  func enterWatchingSecureInput(reason: String) {
+    let wasWatching = secureInputPhase == .watching
+    cancelPendingRestores()
+    removeMouseMonitor()
+    secureInputPhase = .watching
+    if !wasWatching {
+      secureInputWatchStartedAt = Date()
+      logSecureRestore("secure_detected reason=\(reason)")
+    }
+    restartTimer(interval: 0.3)
+  }
+
+  func enterWaitingForFocusChange(reason: String) {
+    cancelPendingRestores()
+    secureInputWatchTimer?.invalidate()
+    secureInputWatchTimer = nil
+    let alreadyWaiting = secureInputPhase == .waitingForFocusChange
+    secureInputPhase = .waitingForFocusChange
+    if !alreadyWaiting {
+      logSecureRestore("wait_focus_change reason=\(reason)")
+    }
+    installMouseMonitorIfNeeded()
+  }
+
+  func installMouseMonitorIfNeeded() {
+    guard mouseMonitor == nil else { return }
+    mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] _ in
+      DispatchQueue.main.async {
+        self?.handleGlobalMouseUp()
+      }
+    }
+  }
+
+  func removeMouseMonitor() {
+    if let monitor = mouseMonitor {
+      NSEvent.removeMonitor(monitor)
+      mouseMonitor = nil
+    }
+  }
+
+  func handleGlobalMouseUp() {
+    guard autoRestoreMode == .alwaysLock, secureInputPhase == .waitingForFocusChange else { return }
+    scheduleFocusChangeRestore(reason: "mouse_up")
+  }
+
+  func scheduleFocusChangeRestore(reason: String) {
+    cancelPendingRestores()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.autoRestoreMode == .alwaysLock,
+            self.secureInputPhase == .waitingForFocusChange else { return }
+      if IsSecureEventInputEnabled() {
+        self.enterWatchingSecureInput(reason: "focus_\(reason)_secure")
+        return
+      }
+      guard let info = self.currentInputSourceInfo() else { return }
+      if self.isOwnInputSource(info.id) {
+        self.lastSquirrelSourceID = info.id
+        self.wasUsingSquirrel = true
+        self.logSecureRestore("already_back reason=\(reason)")
+        self.stopSecureInputWatcher()
+        return
+      }
+      if info.type == (kTISTypeKeyboardLayout as String) {
+        self.lastRestoreAttemptAt = Date()
+        self.selectInputSource(id: self.lastSquirrelSourceID, stage: "focus_\(reason)")
+        let verify = DispatchWorkItem { [weak self] in
+          guard let self, self.secureInputPhase == .waitingForFocusChange else { return }
+          if let latest = self.currentInputSourceInfo(), self.isOwnInputSource(latest.id) {
+            self.logSecureRestore("focus_restore_verified reason=\(reason)")
+            self.stopSecureInputWatcher()
+          }
+        }
+        self.restoreWorkItems.append(verify)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: verify)
+      } else {
+        self.wasUsingSquirrel = false
+        self.stopSecureInputWatcher()
+      }
+    }
+    restoreWorkItems.append(work)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+  }
+
+  func scheduleAlwaysLockRestore(reason: String) {
+    cancelPendingRestores()
+    secureInputWatchTimer?.invalidate()
+    secureInputWatchTimer = nil
+    secureInputPhase = .restoring
+    restoreGraceUntil = Date().addingTimeInterval(3.0)
+    logSecureRestore("lock_schedule reason=\(reason)")
+
+    let attempt = DispatchWorkItem { [weak self] in
+      guard let self, self.autoRestoreMode == .alwaysLock, self.secureInputPhase == .restoring else { return }
+      if IsSecureEventInputEnabled() {
+        self.enterWatchingSecureInput(reason: "lock_became_secure")
+        return
+      }
+      guard let info = self.currentInputSourceInfo() else { return }
+      if self.isOwnInputSource(info.id) {
+        self.stopSecureInputWatcher()
+        return
+      }
+      guard info.type == (kTISTypeKeyboardLayout as String) else {
+        self.wasUsingSquirrel = false
+        self.stopSecureInputWatcher()
+        return
+      }
+      self.lastRestoreAttemptAt = Date()
+      self.selectInputSource(id: self.lastSquirrelSourceID, stage: "lock_once")
+
+      let verify = DispatchWorkItem { [weak self] in
+        guard let self, self.autoRestoreMode == .alwaysLock, self.secureInputPhase == .restoring else { return }
+        if IsSecureEventInputEnabled() {
+          self.enterWatchingSecureInput(reason: "lock_verify_secure")
+          return
+        }
+        guard let latest = self.currentInputSourceInfo() else { return }
+        if self.isOwnInputSource(latest.id) {
+          self.logSecureRestore("lock_restore_verified")
+          self.stopSecureInputWatcher()
+        } else if latest.type == (kTISTypeKeyboardLayout as String) {
+          self.enterWaitingForFocusChange(reason: "lock_verify_still_layout(\(latest.id))")
+        } else {
+          self.wasUsingSquirrel = false
+          self.stopSecureInputWatcher()
+        }
+      }
+      self.restoreWorkItems.append(verify)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: verify)
+    }
+    restoreWorkItems.append(attempt)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: attempt)
+  }
+
+  func restartTimer(interval: TimeInterval) {
+    secureInputWatchTimer?.invalidate()
+    secureInputWatchTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+      self?.handleSecureWatchTick()
+    }
+  }
+
+  func handleSecureWatchTick() {
+    guard autoRestoreMode != .off else {
+      stopSecureInputWatcher()
+      return
+    }
+    let secureNow = IsSecureEventInputEnabled()
+    switch secureInputPhase {
+    case .idle, .waitingForFocusChange:
+      secureInputWatchTimer?.invalidate()
+      secureInputWatchTimer = nil
+    case .probing:
+      if secureNow {
+        enterWatchingSecureInput(reason: "probe_hit")
+      } else if Date() > secureInputWatchDeadline {
+        if let info = currentInputSourceInfo(), !isOwnInputSource(info.id) {
+          if autoRestoreMode == .alwaysLock && info.type == (kTISTypeKeyboardLayout as String) {
+            scheduleAlwaysLockRestore(reason: "probe_end_layout(\(info.id))")
+          } else {
+            wasUsingSquirrel = false
+            logSecureRestore("probe_timeout -> manual(\(info.id))")
+            stopSecureInputWatcher()
+          }
+        } else {
+          stopSecureInputWatcher()
+        }
+      }
+    case .watching:
+      if !secureNow {
+        beginMultiStepRestore(reason: "secure_ended")
+      } else if Date().timeIntervalSince(secureInputWatchStartedAt) > 30,
+                secureInputWatchTimer?.timeInterval != 1.5 {
+        // 长时间停留密码/锁屏态时降低轮询频率，永不提前放弃。
+        restartTimer(interval: 1.5)
+      }
+    case .restoring:
+      if secureNow {
+        enterWatchingSecureInput(reason: "reentered_secure")
+      } else if Date() > restoreGraceUntil {
+        if autoRestoreMode == .alwaysLock,
+           let info = currentInputSourceInfo(), !isOwnInputSource(info.id),
+           info.type == (kTISTypeKeyboardLayout as String) {
+          enterWaitingForFocusChange(reason: "restore_grace_ended")
+        } else {
+          logSecureRestore("restore_window_finished")
+          stopSecureInputWatcher()
+        }
+      }
+    }
+  }
+
+  func beginMultiStepRestore(reason: String) {
+    cancelPendingRestores()
+    removeMouseMonitor()
+    secureInputPhase = .restoring
+    restoreGraceUntil = Date().addingTimeInterval(5.0)
+    logSecureRestore("restore_begin reason=\(reason)")
+    restartTimer(interval: 0.4)
+
+    for delay in [0.15, 0.5, 1.0] {
+      let work = DispatchWorkItem { [weak self] in
+        self?.tryRestoreSquirrelIfNeeded(stage: "delay_\(delay)")
+      }
+      restoreWorkItems.append(work)
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+  }
+
+  func cancelPendingRestores() {
+    restoreWorkItems.forEach { $0.cancel() }
+    restoreWorkItems.removeAll()
+  }
+
+  func stopSecureInputWatcher() {
+    secureInputPhase = .idle
+    secureInputWatchTimer?.invalidate()
+    secureInputWatchTimer = nil
+    removeMouseMonitor()
+    cancelPendingRestores()
+  }
+
+  func tryRestoreSquirrelIfNeeded(stage: String) {
+    guard autoRestoreMode != .off, secureInputPhase == .restoring else { return }
+    if IsSecureEventInputEnabled() {
+      enterWatchingSecureInput(reason: "still_secure_\(stage)")
+      return
+    }
+    guard let info = currentInputSourceInfo() else { return }
+    if isOwnInputSource(info.id) {
+      lastSquirrelSourceID = info.id
+      wasUsingSquirrel = true
+      logSecureRestore("already_restored stage=\(stage) id=\(info.id)")
+      stopSecureInputWatcher()
+      return
+    }
+    if info.type == (kTISTypeKeyboardLayout as String) {
+      lastRestoreAttemptAt = Date()
+      selectInputSource(id: lastSquirrelSourceID, stage: stage)
+    } else {
+      wasUsingSquirrel = false
+      logSecureRestore("skip_non_layout stage=\(stage) id=\(info.id) type=\(info.type)")
+      stopSecureInputWatcher()
+    }
+  }
+
+  func currentInputSourceInfo() -> (id: String, type: String)? {
+    guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return nil }
+    guard let idRef = TISGetInputSourceProperty(source, kTISPropertyInputSourceID),
+          let sourceId = unsafeBitCast(idRef, to: CFString?.self) as String? else { return nil }
+    let typeRef = TISGetInputSourceProperty(source, kTISPropertyInputSourceType)
+    let sourceType = (typeRef.flatMap { unsafeBitCast($0, to: CFString?.self) as String? }) ?? ""
+    return (sourceId, sourceType)
+  }
+
+  func selectInputSource(id targetId: String, stage: String) {
+    let filter = [kTISPropertyInputSourceID: targetId] as CFDictionary
+    guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource],
+          let target = list.first else {
+      logSecureRestore("restore_missing_source stage=\(stage) target=\(targetId)")
+      return
+    }
+    let error = TISSelectInputSource(target)
+    logSecureRestore("restore_call stage=\(stage) target=\(targetId) err=\(error)")
+    if error == noErr {
+      wasUsingSquirrel = true
+    }
+  }
+
+  func logSecureRestore(_ message: String) {
+    let logURL = SquirrelApp.logDir.appendingPathComponent("secure_input_restore.log")
+    let timestamp = ISO8601DateFormatter().string(from: Date())
+    let line = "[\(timestamp)] \(message)\n"
+    guard let data = line.data(using: .utf8) else { return }
+    let fileManager = FileManager.default
+    if let attrs = try? fileManager.attributesOfItem(atPath: logURL.path()),
+       let size = attrs[.size] as? UInt64, size > 65_536 {
+      try? data.write(to: logURL, options: [.atomic])
+      return
+    }
+    if let handle = try? FileHandle(forWritingTo: logURL) {
+      defer { try? handle.close() }
+      _ = try? handle.seekToEnd()
+      try? handle.write(contentsOf: data)
+    } else {
+      try? data.write(to: logURL, options: [.atomic])
     }
   }
 }

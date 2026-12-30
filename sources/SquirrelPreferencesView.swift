@@ -44,32 +44,42 @@ struct SquirrelPreferencesView: View {
 
   var body: some View {
     VStack(spacing: 0) {
+      Picker("", selection: $selectedTab) {
+        Label("外观与主题", systemImage: "paintbrush").tag(0)
+        Label("字体与字号", systemImage: "textformat.size").tag(1)
+        Label("输入与按键", systemImage: "keyboard").tag(2)
+        Label("应用默认英文", systemImage: "app.badge").tag(3)
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .padding(.horizontal, 16)
+      .padding(.top, 12)
+      .padding(.bottom, 8)
+
+      Divider()
+
       if selectedTab == 0 || selectedTab == 1 {
         SquirrelCandidatePreviewCard(store: store, previewDarkMode: $previewDarkMode)
           .padding(.horizontal, 16)
-          .padding(.top, 12)
+          .padding(.top, 10)
           .padding(.bottom, 8)
       }
 
-      TabView(selection: $selectedTab) {
-        SquirrelAppearanceTab(store: store, previewDarkMode: $previewDarkMode)
-          .tabItem { Label("外观与主题", systemImage: "paintbrush") }
-          .tag(0)
-
-        SquirrelFontTab(store: store)
-          .tabItem { Label("字体与字号", systemImage: "textformat.size") }
-          .tag(1)
-
-        SquirrelInputTab(store: store)
-          .tabItem { Label("输入与按键", systemImage: "keyboard") }
-          .tag(2)
-
-        SquirrelAppRulesTab(store: store)
-          .tabItem { Label("应用默认英文", systemImage: "app.badge") }
-          .tag(3)
+      Group {
+        switch selectedTab {
+        case 0:
+          SquirrelAppearanceTab(store: store, previewDarkMode: $previewDarkMode)
+        case 1:
+          SquirrelFontTab(store: store)
+        case 2:
+          SquirrelInputTab(store: store)
+        default:
+          SquirrelAppRulesTab(store: store)
+        }
       }
       .padding(.horizontal, 16)
-      .padding(.top, 8)
+      .padding(.top, 6)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
 
       Divider()
 
@@ -599,6 +609,23 @@ private struct SquirrelInputTab: View {
               }
               .labelsHidden()
               .frame(width: 220)
+            }
+            HStack {
+              Text("密码框防掉线恢复")
+              Spacer()
+              Picker("", selection: $store.autoRestoreMode) {
+                ForEach(SquirrelAutoRestoreMode.allCases, id: \.self) { mode in
+                  Text(mode.displayName).tag(mode)
+                }
+              }
+              .labelsHidden()
+              .frame(width: 220)
+            }
+            if store.autoRestoreMode == .alwaysLock {
+              Text("防掉线自动拉回：离开密码框或意外切到 ABC 时自动恢复回鼠须管（平时请在鼠须管内用 Caps Lock / Shift 切换中英文）。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
           }
           .padding(8)
