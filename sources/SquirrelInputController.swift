@@ -24,6 +24,7 @@ final class SquirrelInputController: IMKInputController {
   private var inlineCandidate = false
   private var appliedSettingsVersion = -1
   private var pageStart = 0
+  private var currentPage = 0
   private var canExpand = false
   private(set) var expanded = false
   static var columns = 6
@@ -123,7 +124,12 @@ final class SquirrelInputController: IMKInputController {
           return true
         }
         if expanded && key == "-" {
-          _ = page(up: true)
+          if currentPage == 0 {
+            expanded = false
+            rimeUpdate()
+          } else {
+            _ = page(up: true)
+          }
           return true
         }
         if expanded && keyCode == 126 { // ↑
@@ -252,6 +258,7 @@ final class SquirrelInputController: IMKInputController {
   override func hidePalettes() {
     expanded = false
     canExpand = false
+    currentPage = 0
     NSApp.squirrelAppDelegate.panel?.hide()
     super.hidePalettes()
   }
@@ -406,6 +413,7 @@ private extension SquirrelInputController {
   func createSession() {
     expanded = false
     canExpand = false
+    currentPage = 0
     let app = client?.bundleIdentifier() ?? {
       SquirrelInputController.unknownAppCnt &+= 1
       return "UnknownApp\(SquirrelInputController.unknownAppCnt)"
@@ -614,6 +622,7 @@ private extension SquirrelInputController {
       }
       // swiftlint:enable identifier_name
       let page = Int(ctx.menu.page_no)
+      currentPage = page
       let lastPage = ctx.menu.is_last_page
       let width = Int(ctx.menu.page_size)
       let current = page * width

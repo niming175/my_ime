@@ -6,6 +6,7 @@
 //
 
 import AppKit
+import QuartzCore
 
 final class SquirrelPanel: NSPanel {
   private let view: SquirrelView
@@ -34,6 +35,9 @@ final class SquirrelPanel: NSPanel {
   private var pagingUp: Bool?
   private var cachedMaskRadius: CGFloat = -1
   private var cachedMaskImage: NSImage?
+  private var lastExpanded = false
+  private var isAnimatingExpand = false
+  private var expandAnimationToken = 0
 
   init(position: NSRect) {
     self.position = position
@@ -48,7 +52,11 @@ final class SquirrelPanel: NSPanel {
     back.material = .hudWindow
     back.state = .active
     back.wantsLayer = true
+    back.autoresizingMask = [.width, .height]
+    view.autoresizingMask = [.width, .height]
     let contentView = NSView()
+    contentView.wantsLayer = true
+    contentView.layer?.masksToBounds = true
     contentView.addSubview(back)
     contentView.addSubview(view)
     contentView.addSubview(view.textView)
@@ -151,6 +159,9 @@ final class SquirrelPanel: NSPanel {
   func hide() {
     statusTimer?.invalidate()
     statusTimer = nil
+    expandAnimationToken &+= 1
+    isAnimatingExpand = false
+    lastExpanded = false
     orderOut(nil)
     maxHeight = 0
   }
@@ -223,8 +234,8 @@ final class SquirrelPanel: NSPanel {
 
       let column = expanded ? i % columns : i
       let preview = expanded && i / columns != self.index / columns
-      // 非当前行的编号与底色相同，保留完整的编号宽度。
-      if preview { labelAttrs[.foregroundColor] = theme.backgroundColor }
+      // 非当前行的编号使用全透明占位，保留完整的编号对齐宽度且不在磨砂/背景图上显形。
+      if preview { labelAttrs[.foregroundColor] = NSColor.clear }
       let label = if theme.candidateFormat.contains(/\[label\]/) {
         if labels.count > 1 && column < labels.count {
           labels[column]
@@ -309,12 +320,16 @@ final class SquirrelPanel: NSPanel {
         let end = column < stops.count ? stops[column].location : nil
         view.expandedSelection = (candidateRanges[self.index], start, end)
       }
+      let expandedRowSpacing = ceil(theme.font.pointSize * 0.2)
       for row in stride(from: 0, to: candidateRanges.count, by: columns) {
         let start = candidateRanges[row].location
         let end = row + columns < candidateRanges.count ? candidateRanges[row + columns].location : text.length
         let style = text.attribute(.paragraphStyle, at: start, effectiveRange: nil) as? NSParagraphStyle
         guard let layout = style?.mutableCopy() as? NSMutableParagraphStyle else { continue }
         layout.tabStops = stops
+        if row > 0 {
+          layout.paragraphSpacingBefore = max(layout.paragraphSpacingBefore, expandedRowSpacing)
+        }
         text.addAttribute(.paragraphStyle, value: layout, range: NSRange(location: start, length: end - start))
       }
     }
@@ -465,7 +480,11 @@ private extension SquirrelPanel {
     if panelRect.minY < screenRect.minY {
       panelRect.origin.y = screenRect.minY
     }
-    self.setFrame(panelRect, display: true)
+
+    let currentExpanded = (modeSize == nil) && (inputController?.expanded == true)
+    let shouldAnimateExpand = isVisible && !vertical && modeSize == nil
+      && currentExpanded != lastExpanded && abs(panelRect.height - frame.height) > 2
+    lastExpanded = currentExpanded
 
     // rotate the view, the core in vertical mode!
     if vertical {
@@ -477,14 +496,7 @@ private extension SquirrelPanel {
     }
     view.textView.boundsRotation = 0
     view.textView.setBoundsOrigin(.zero)
-
-    view.frame = contentView!.bounds
-    view.textView.frame = contentView!.bounds
-    view.textView.frame.size.width -= pagingWidth
-    view.textView.textContainerInset = inset
-
     if theme.translucency && theme.blurStrength > 0.01 {
-      back.frame = contentView!.bounds
       back.maskImage = roundedMaskImage(cornerRadius: theme.cornerRadius)
       back.material = theme.blurStrength >= 0.67
         ? .hudWindow
@@ -501,8 +513,52 @@ private extension SquirrelPanel {
       back.isHidden = true
     }
     alphaValue = theme.alpha
-    invalidateShadow()
-    orderFront(nil)
+
+    if shouldAnimateExpand {
+      view.frame = contentView!.bounds
+      back.frame = contentView!.bounds
+      view.textView.autoresizingMask = [.minYMargin]
+      view.textView.frame = NSRect(
+        x: 0,
+        y: contentView!.bounds.height - panelRect.height,
+        width: max(0, panelRect.width - pagingWidth),
+        height: panelRect.height
+      )
+      view.textView.textContainerInset = inset
+      orderFront(nil)
+      expandAnimationToken &+= 1
+      let token = expandAnimationToken
+      isAnimatingExpand = true
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = currentExpanded ? 0.16 : 0.12
+        context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        context.allowsImplicitAnimation = true
+        self.animator().setFrame(panelRect, display: true)
+      } completionHandler: { [weak self] in
+        guard let self, self.expandAnimationToken == token else { return }
+        self.isAnimatingExpand = false
+        self.invalidateShadow()
+      }
+    } else {
+      expandAnimationToken &+= 1
+      if isAnimatingExpand {
+        NSAnimationContext.runAnimationGroup { context in
+          context.duration = 0
+          self.animator().setFrame(panelRect, display: true)
+        }
+        isAnimatingExpand = false
+      } else {
+        self.setFrame(panelRect, display: true)
+      }
+      view.textView.autoresizingMask = []
+      view.frame = contentView!.bounds
+      back.frame = contentView!.bounds
+      view.textView.frame = contentView!.bounds
+      view.textView.frame.size.width -= pagingWidth
+      view.textView.textContainerInset = inset
+      invalidateShadow()
+      orderFront(nil)
+    }
     // voila!
   }
 
