@@ -14,7 +14,7 @@ final class SquirrelPreferencesWindowController: NSWindowController {
     let rootView = SquirrelPreferencesView(store: store)
     let hosting = NSHostingController(rootView: rootView)
     let window = NSWindow(contentViewController: hosting)
-    window.title = "鼠须管·展开版 偏好设置"
+    window.title = "鼠须管·展开版 偏好设置 (\(SquirrelApp.displayVersion))"
     window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
     window.setContentSize(NSSize(width: 700, height: 690))
     window.minSize = NSSize(width: 640, height: 580)
@@ -92,6 +92,9 @@ struct SquirrelPreferencesView: View {
         }
         Button("恢复默认外观") {
           store.resetAppearanceToDefaults()
+        }
+        Button("关于 (\(SquirrelApp.displayVersion))") {
+          NSApp.squirrelAppDelegate.openAbout()
         }
 
         Spacer()

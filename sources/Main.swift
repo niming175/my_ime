@@ -14,6 +14,40 @@ struct SquirrelApp {
   static let appDir = Bundle.main.bundleURL
   static let logDir = FileManager.default.temporaryDirectory.appendingPathComponent("rime.expanded", isDirectory: true)
 
+  static var displayVersion: String {
+    if let ver = Bundle.main.object(forInfoDictionaryKey: "SquirrelDisplayVersion") as? String, !ver.isEmpty {
+      return ver
+    }
+    if let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, !short.isEmpty {
+      return short.hasPrefix("v") ? short : "v\(short)"
+    }
+    return "v0.00"
+  }
+
+  static var upstreamVersion: String {
+    (Bundle.main.object(forInfoDictionaryKey: "SquirrelUpstreamVersion") as? String) ?? "1.1.2"
+  }
+
+  static var buildCommit: String {
+    (Bundle.main.object(forInfoDictionaryKey: "SquirrelBuildCommit") as? String) ?? "unknown"
+  }
+
+  static var buildDate: String {
+    (Bundle.main.object(forInfoDictionaryKey: "SquirrelBuildDate") as? String) ?? "-"
+  }
+
+  static var repoURLString: String {
+    (Bundle.main.object(forInfoDictionaryKey: "SquirrelRepoURL") as? String) ?? "https://github.com/niming175/my_ime"
+  }
+
+  static var rimeVersion: String {
+    rime_get_api_stdbool().pointee.get_version().map { String(cString: $0) } ?? "unknown"
+  }
+
+  static var versionSummary: String {
+    "我的输入法（鼠须管·展开版） \(displayVersion) (commit \(buildCommit), \(buildDate); Squirrel \(upstreamVersion); librime \(rimeVersion))"
+  }
+
   // swiftlint:disable:next cyclomatic_complexity
   static func main() {
     let rimeAPI: RimeApi_stdbool = rime_get_api_stdbool().pointee
@@ -74,6 +108,9 @@ struct SquirrelApp {
         case "--sync":
           DistributedNotificationCenter.default().postNotificationName(.init("SquirrelExpandedSyncNotification"), object: nil)
           return true
+        case "--version", "-v":
+          print(versionSummary)
+          return true
         case "--help":
           print(helpDoc)
           return true
@@ -133,6 +170,7 @@ Perform actions:
   --reload                   deploy
   --sync                     sync user data
   --build                    build all schemas in current directory
+  --version, -v              print version information
 Install Squirrel:
   --install, --register-input-source    register input source
   --enable-input-source [source id...]  input source list optional

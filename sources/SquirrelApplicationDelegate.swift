@@ -24,6 +24,7 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
   private var tmuxToken: Int32 = -1
   private var tmuxChinese: Bool?
   private var preferencesWindowController: SquirrelPreferencesWindowController?
+  private var aboutWindowController: SquirrelAboutWindowController?
   private enum SecureInputPhase {
     case idle
     case probing
@@ -107,6 +108,13 @@ final class SquirrelApplicationDelegate: NSObject, NSApplicationDelegate {
       preferencesWindowController = SquirrelPreferencesWindowController()
     }
     preferencesWindowController?.reloadAndShow()
+  }
+
+  func openAbout() {
+    if aboutWindowController == nil {
+      aboutWindowController = SquirrelAboutWindowController()
+    }
+    aboutWindowController?.showAbout()
   }
 
   func openWiki() {

@@ -1,4 +1,5 @@
 import argparse
+from datetime import date
 import plistlib
 import re
 import shutil
@@ -10,6 +11,7 @@ parser = argparse.ArgumentParser(description="构建鼠须管·展开版")
 parser.add_argument("--pkg", action="store_true", help="同时内置 ~/RimeIce 词库、预编译并生成 build/SquirrelExpanded.pkg")
 parser.add_argument("--no-gram", action="store_true", help="无语法模型编译（跳过语法模型下载与打包）")
 parser.add_argument("--update-gram", action="store_true", help="编译前拉取最新语法模型覆盖本地缓存（默认仅使用本地已有缓存）")
+parser.add_argument("--version", help="覆盖构建版本号（默认读取最新 git tag，无 tag 时为 v0.00）")
 args = parser.parse_args()
 
 root = Path(__file__).resolve().parent
@@ -22,8 +24,27 @@ lite_gram = root / "assets" / gram_file_name
 sdk = Path("/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk")
 swift = "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
 info = plistlib.loads((base / "Info.plist").read_bytes())
-if info["CFBundleVersion"] != "1.1.2":
+upstream_version = info["CFBundleVersion"]
+if upstream_version != "1.1.2":
     raise SystemExit("需要鼠须管 1.1.2")
+
+def resolve_version():
+    if args.version:
+        raw = args.version.strip()
+    else:
+        try:
+            raw = subprocess.check_output(
+                ["git", "-C", str(root), "describe", "--tags", "--abbrev=0"],
+                stderr=subprocess.DEVNULL,
+            ).decode().strip()
+        except Exception:
+            raw = ""
+    display = raw if raw else "v0.00"
+    numeric = display[1:] if display.lower().startswith("v") else display
+    numeric = re.sub(r"[^0-9.]", "", numeric) or "0.00"
+    return display, numeric
+
+display_version, numeric_version = resolve_version()
 if app.exists():
     shutil.rmtree(app)
 
@@ -112,7 +133,27 @@ for name in ("sogou_watermark.png", "sogou_watermark@2x.png"):
 old = info["CFBundleIdentifier"]
 new = "im.rime.inputmethod.SquirrelExpanded"
 info = plistlib.loads(plistlib.dumps(info).replace(old.encode(), new.encode()))
-info.update(CFBundleName="SquirrelExpanded", InputMethodConnectionName="SquirrelExpanded_Connection")
+try:
+    build_commit = run("git", "-C", str(root), "rev-parse", "--short", "HEAD").decode().strip()
+except Exception:
+    build_commit = "unknown"
+try:
+    remote_url = run("git", "-C", str(root), "remote", "get-url", "origin").decode().strip()
+    remote_url = re.sub(r"^git@github\.com:", "https://github.com/", remote_url)
+    repo_url = re.sub(r"\.git$", "", remote_url)
+except Exception:
+    repo_url = "https://github.com/niming175/my_ime"
+info.update(
+    CFBundleName="SquirrelExpanded",
+    CFBundleShortVersionString=numeric_version,
+    CFBundleVersion=numeric_version,
+    SquirrelDisplayVersion=display_version,
+    SquirrelUpstreamVersion=upstream_version,
+    SquirrelBuildCommit=build_commit,
+    SquirrelBuildDate=date.today().isoformat(),
+    SquirrelRepoURL=repo_url,
+    InputMethodConnectionName="SquirrelExpanded_Connection",
+)
 for key in list(info):
     if key.startswith("SU"):
         del info[key]
@@ -132,6 +173,7 @@ if args.pkg:
         shutil.rmtree(userdb)
 run("codesign", "--sign", "-", app)
 run("codesign", "--verify", "--deep", "--strict", app)
+print(run(out / "MacOS/Squirrel", "--version").decode().strip())
 run(out / "MacOS/Squirrel", "--help")
 print(app)
 
@@ -179,7 +221,7 @@ if args.pkg:
         subprocess.check_call([
             "pkgbuild", "--info", str(tmp_dir / "PackageInfo"), "--root", str(pkg_root),
             "--component-plist", str(tmp_dir / "component.plist"),
-            "--identifier", new, "--version", info["CFBundleVersion"],
+            "--identifier", new, "--version", numeric_version,
             "--install-location", "/Library/Input Methods", "--scripts", str(scripts_dir), str(pkg_out),
         ])
     print(pkg_out)

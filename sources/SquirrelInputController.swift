@@ -293,6 +293,10 @@ final class SquirrelInputController: IMKInputController {
     setting.target = self
     let wiki = NSMenuItem(title: NSLocalizedString("Rime Wiki...", comment: "Menu item"), action: #selector(openWiki), keyEquivalent: "")
     wiki.target = self
+    let about = NSMenuItem(title: "关于输入法...", action: #selector(openAbout), keyEquivalent: "")
+    about.target = self
+    let versionItem = NSMenuItem(title: "版本 \(SquirrelApp.displayVersion)", action: nil, keyEquivalent: "")
+    versionItem.isEnabled = false
 
     let menu = NSMenu()
     menu.addItem(preferences)
@@ -302,8 +306,15 @@ final class SquirrelInputController: IMKInputController {
     menu.addItem(logDir)
     menu.addItem(setting)
     menu.addItem(wiki)
+    menu.addItem(.separator())
+    menu.addItem(about)
+    menu.addItem(versionItem)
 
     return menu
+  }
+
+  @objc func openAbout() {
+    NSApp.squirrelAppDelegate.openAbout()
   }
 
   @objc func openPreferences() {
