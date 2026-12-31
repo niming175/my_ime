@@ -44,7 +44,7 @@ private struct SquirrelAboutView: View {
         .padding(.top, 6)
 
       VStack(spacing: 4) {
-        Text("我的输入法（鼠须管·展开版）")
+        Text("我的输入法")
           .font(.title3)
           .fontWeight(.semibold)
         Text("版本 \(SquirrelApp.displayVersion)")

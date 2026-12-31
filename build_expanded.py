@@ -9,14 +9,16 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-parser = argparse.ArgumentParser(description="构建鼠须管·展开版")
+parser = argparse.ArgumentParser(description="构建我的输入法")
 parser.add_argument("--pkg", action="store_true", help="同时内置 ~/RimeIce 词库、预编译并生成规范命名的 Release .pkg 与 SHA256SUMS.txt")
+parser.add_argument("--dmg", action="store_true", help="生成带图形安装器（免注销）的 Release .dmg 与 SHA256SUMS.txt")
 parser.add_argument("--no-gram", action="store_true", help="无语法模型编译（跳过语法模型下载与打包）")
 parser.add_argument("--update-gram", action="store_true", help="编译前拉取最新语法模型覆盖本地缓存（默认仅使用本地已有缓存）")
 parser.add_argument("--version", help="覆盖构建版本号（默认读取最新 git tag，无 tag 时为 v0.00）")
 parser.add_argument("--arch", choices=["universal", "x86_64", "arm64", "split"], default="universal",
-                    help="目标架构：universal(双芯片通用，默认) | x86_64 | arm64 | split(同时产出 x86_64 和 arm64 两个独立 pkg)")
+                    help="目标架构：universal(双芯片通用，默认) | x86_64 | arm64 | split(同时产出 x86_64 和 arm64 两个独立包)")
 args = parser.parse_args()
+is_release = args.pkg or args.dmg
 
 root = Path(__file__).resolve().parent
 base = Path("/Library/Input Methods/Squirrel.app/Contents")
@@ -90,7 +92,7 @@ for binary in [lib, *plugins.glob("*.dylib")]:
 swift_sources = sorted((root / "sources").glob("*.swift"))
 def compile_slice(arch_name, dest_path):
     print(f"正在编译 {arch_name} 架构二进制...")
-    extra_flags = ["-D", "RELEASE_NO_LOGS"] if args.pkg else []
+    extra_flags = ["-D", "RELEASE_NO_LOGS"] if is_release else []
     run(swift, "-O", "-swift-version", "5", "-enable-bare-slash-regex", *extra_flags,
         "-sdk", sdk, "-target", f"{arch_name}-apple-macosx13.0", "-module-name", "Squirrel",
         "-I", root / "librime/src", "-I", root / "librime/include",
@@ -98,6 +100,13 @@ def compile_slice(arch_name, dest_path):
         "-import-objc-header", root / "sources/Squirrel-Bridging-Header.h",
         *swift_sources, lib,
         "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
+        "-o", dest_path)
+
+def compile_installer_slice(arch_name, dest_path):
+    print(f"正在编译图形安装器 {arch_name} 架构二进制...")
+    run(swift, "-O", "-swift-version", "5", "-parse-as-library",
+        "-sdk", sdk, "-target", f"{arch_name}-apple-macosx13.0", "-module-name", "MyIMEInstaller",
+        root / "installer/InstallerApp.swift",
         "-o", dest_path)
 
 slice_tmp = Path(tempfile.mkdtemp(prefix="squirrel_slices_"))
@@ -121,7 +130,7 @@ shutil.copy2(lib, out / "Frameworks")
 shutil.copytree(plugins, out / "Frameworks/rime-plugins")
 shutil.copytree(base / "Resources", out / "Resources", symlinks=True)
 shared = out / "SharedSupport"
-if args.pkg:
+if is_release:
     rime_ice = Path.home() / "RimeIce"
     if not rime_ice.is_dir():
         raise SystemExit(f"未找到词库目录: {rime_ice}")
@@ -146,10 +155,10 @@ else:
 rime_ice_custom = shared / "rime_ice.custom.yaml"
 if selected_gram is not None:
     shutil.copy2(selected_gram, shared / selected_gram.name)
-    if args.pkg and rime_ice_custom.is_file():
+    if is_release and rime_ice_custom.is_file():
         text = rime_ice_custom.read_text(encoding="utf-8")
         rime_ice_custom.write_text(re.sub(r"(language:\s*)[^\s#]+", rf"\g<1>{selected_gram.stem}", text), encoding="utf-8")
-elif args.pkg and rime_ice_custom.is_file():
+elif is_release and rime_ice_custom.is_file():
     # 无语法模型打包时移除 grammar 区块，避免部署告警
     text = rime_ice_custom.read_text(encoding="utf-8")
     cleaned = re.sub(r"(?m)^  grammar:\n(?:    .*\n)*", "", text)
@@ -172,6 +181,7 @@ except Exception:
     repo_url = "https://github.com/niming175/my_ime"
 info.update(
     CFBundleName="SquirrelExpanded",
+    CFBundleDisplayName="我的输入法",
     CFBundleShortVersionString=numeric_version,
     CFBundleVersion=numeric_version,
     SquirrelDisplayVersion=display_version,
@@ -188,11 +198,40 @@ for key in list(info):
 for path in (out / "Resources").glob("*.lproj/InfoPlist.strings"):
     data = run("plutil", "-convert", "xml1", "-o", "-", path)
     names = plistlib.loads(data.replace(old.encode(), new.encode()))
+    lang = path.parent.name
     for key in names:
-        if key.startswith(new) or key in ("CFBundleDisplayName", "CFBundleName"):
-            names[key] += " Expanded" if path.parent.name == "en.lproj" else "·展开版"
+        if lang == "en.lproj":
+            if key == f"{new}.Hans":
+                names[key] = "MyIME - Simplified"
+            elif key == f"{new}.Hant":
+                names[key] = "MyIME - Traditional"
+            elif key in (new, "CFBundleDisplayName", "CFBundleName"):
+                names[key] = "MyIME"
+        elif lang == "zh-Hant.lproj":
+            if key == f"{new}.Hans":
+                names[key] = "我的输入法"
+            elif key in (new, f"{new}.Hant", "CFBundleDisplayName", "CFBundleName"):
+                names[key] = "我的輸入法"
+        else:
+            if key == f"{new}.Hant":
+                names[key] = "我的输入法（繁体）"
+            elif key in (new, f"{new}.Hans", "CFBundleDisplayName", "CFBundleName"):
+                names[key] = "我的输入法"
     path.write_bytes(plistlib.dumps(names, fmt=plistlib.FMT_BINARY))
-if args.pkg:
+for path in (out / "Resources").glob("*.lproj/Localizable.strings"):
+    data = run("plutil", "-convert", "xml1", "-o", "-", path)
+    strings = plistlib.loads(data)
+    lang = path.parent.name
+    if lang == "en.lproj":
+        strings["Squirrel"] = "MyIME"
+        if "deploy_success" in strings:
+            strings["deploy_success"] = "MyIME is ready."
+    elif lang == "zh-Hant.lproj":
+        strings["Squirrel"] = "我的輸入法"
+    else:
+        strings["Squirrel"] = "我的输入法"
+    path.write_bytes(plistlib.dumps(strings, fmt=plistlib.FMT_BINARY))
+if is_release:
     host_arch = platform.machine()
     builder_exe = exe_path if host_arch in target_slices else (base / "MacOS/Squirrel")
     subprocess.check_call([str(builder_exe), "--build"], cwd=shared)
@@ -268,6 +307,58 @@ def make_release_pkg(source_app, pkg_out, override_binary=None):
             "--install-location", "/Library/Input Methods", "--scripts", str(scripts_dir), str(pkg_out),
         ])
 
+def make_release_dmg(source_app, dmg_out, installer_binary, override_binary=None, arch_label="universal"):
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        dmg_root = tmp_dir / "dmg_root"
+        dmg_root.mkdir()
+        installer_app = dmg_root / "安装我的输入法.app"
+        inst_contents = installer_app / "Contents"
+        (inst_contents / "MacOS").mkdir(parents=True)
+        (inst_contents / "Resources").mkdir(parents=True)
+        inst_exe = inst_contents / "MacOS/MyIMEInstaller"
+        shutil.copy2(installer_binary, inst_exe)
+        inst_exe.chmod(0o755)
+        icon_src = source_app / "Contents/Resources/Rime.icns"
+        if icon_src.is_file():
+            shutil.copy2(icon_src, inst_contents / "Resources/Rime.icns")
+        embedded_app = inst_contents / "Resources/SquirrelExpanded.app"
+        subprocess.check_call(["ditto", str(source_app), str(embedded_app)])
+        if override_binary is not None:
+            staged_exe = embedded_app / "Contents/MacOS/Squirrel"
+            shutil.copy2(override_binary, staged_exe)
+            staged_exe.chmod(0o755)
+            run("codesign", "--force", "--sign", "-", embedded_app)
+            run("codesign", "--verify", "--deep", "--strict", embedded_app)
+        inst_info = {
+            "CFBundleDevelopmentRegion": "zh_CN",
+            "CFBundleDisplayName": "安装我的输入法",
+            "CFBundleExecutable": "MyIMEInstaller",
+            "CFBundleIconFile": "Rime",
+            "CFBundleIdentifier": f"{new}.Installer",
+            "CFBundleInfoDictionaryVersion": "6.0",
+            "CFBundleName": "安装我的输入法",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": numeric_version,
+            "CFBundleVersion": numeric_version,
+            "LSMinimumSystemVersion": "13.0",
+            "NSHighResolutionCapable": True,
+            "SquirrelDisplayVersion": display_version,
+            "SquirrelBuildArch": arch_label,
+        }
+        (inst_contents / "Info.plist").write_bytes(plistlib.dumps(inst_info))
+        run("codesign", "--force", "--sign", "-", installer_app)
+        run("codesign", "--verify", "--deep", "--strict", installer_app)
+        if dmg_out.exists():
+            dmg_out.unlink()
+        subprocess.check_call([
+            "hdiutil", "create",
+            "-volname", f"我的输入法 {display_version}",
+            "-srcfolder", str(dmg_root),
+            "-ov", "-format", "UDZO", "-imagekey", "zlib-level=9",
+            str(dmg_out),
+        ])
+
 def sha256_file(path):
     digest = hashlib.sha256()
     with path.open("rb") as fh:
@@ -276,25 +367,47 @@ def sha256_file(path):
     return digest.hexdigest()
 
 try:
-    if args.pkg:
+    if is_release:
         if release_dir.exists():
             shutil.rmtree(release_dir)
         release_dir.mkdir(parents=True)
         safe_ver = re.sub(r"[^A-Za-z0-9._-]", "-", display_version)
-        pkg_files = []
-        if args.arch == "split":
-            for slice_arch in ("x86_64", "arm64"):
-                pkg_path = release_dir / f"MyIME-{safe_ver}-macos-{slice_arch}.pkg"
-                make_release_pkg(app, pkg_path, override_binary=compiled_slices[slice_arch])
-                pkg_files.append(pkg_path)
-        else:
-            pkg_path = release_dir / f"MyIME-{safe_ver}-macos-{args.arch}.pkg"
-            make_release_pkg(app, pkg_path)
-            pkg_files.append(pkg_path)
+        release_files = []
+        if args.pkg:
+            if args.arch == "split":
+                for slice_arch in ("x86_64", "arm64"):
+                    pkg_path = release_dir / f"MyIME-{safe_ver}-macos-{slice_arch}.pkg"
+                    make_release_pkg(app, pkg_path, override_binary=compiled_slices[slice_arch])
+                    release_files.append(pkg_path)
+            else:
+                pkg_path = release_dir / f"MyIME-{safe_ver}-macos-{args.arch}.pkg"
+                make_release_pkg(app, pkg_path)
+                release_files.append(pkg_path)
+        if args.dmg:
+            installer_slices = {}
+            for slice_arch in target_slices:
+                inst_bin = slice_tmp / f"MyIMEInstaller-{slice_arch}"
+                compile_installer_slice(slice_arch, inst_bin)
+                installer_slices[slice_arch] = inst_bin
+            if args.arch == "split":
+                for slice_arch in ("x86_64", "arm64"):
+                    dmg_path = release_dir / f"MyIME-{safe_ver}-macos-{slice_arch}.dmg"
+                    make_release_dmg(app, dmg_path, installer_binary=installer_slices[slice_arch],
+                                     override_binary=compiled_slices[slice_arch], arch_label=slice_arch)
+                    release_files.append(dmg_path)
+            else:
+                inst_final = slice_tmp / "MyIMEInstaller-final"
+                if len(target_slices) == 2:
+                    run("lipo", "-create", installer_slices["x86_64"], installer_slices["arm64"], "-output", inst_final)
+                else:
+                    shutil.copy2(installer_slices[target_slices[0]], inst_final)
+                dmg_path = release_dir / f"MyIME-{safe_ver}-macos-{args.arch}.dmg"
+                make_release_dmg(app, dmg_path, installer_binary=inst_final, arch_label=args.arch)
+                release_files.append(dmg_path)
         sums_path = release_dir / "SHA256SUMS.txt"
-        sums_lines = [f"{sha256_file(p)}  {p.name}\n" for p in pkg_files]
+        sums_lines = [f"{sha256_file(p)}  {p.name}\n" for p in release_files]
         sums_path.write_text("".join(sums_lines), encoding="utf-8")
-        for p in [*pkg_files, sums_path]:
+        for p in [*release_files, sums_path]:
             print(p)
 finally:
     shutil.rmtree(slice_tmp, ignore_errors=True)

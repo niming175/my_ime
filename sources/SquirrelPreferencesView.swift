@@ -14,7 +14,7 @@ final class SquirrelPreferencesWindowController: NSWindowController {
     let rootView = SquirrelPreferencesView(store: store)
     let hosting = NSHostingController(rootView: rootView)
     let window = NSWindow(contentViewController: hosting)
-    window.title = "鼠须管·展开版 偏好设置 (\(SquirrelApp.displayVersion))"
+    window.title = "我的输入法 偏好设置 (\(SquirrelApp.displayVersion))"
     window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
     window.setContentSize(NSSize(width: 700, height: 690))
     window.minSize = NSSize(width: 640, height: 580)
@@ -661,7 +661,7 @@ private struct SquirrelInputTab: View {
               .frame(width: 220)
             }
             if store.autoRestoreMode == .alwaysLock {
-              Text("防掉线自动拉回：离开密码框或意外切到 ABC 时自动恢复回鼠须管（平时请在鼠须管内用 Caps Lock / Shift 切换中英文）。")
+              Text("防掉线自动拉回：离开密码框或意外切到 ABC 时自动恢复回我的输入法（平时请在输入法内用 Caps Lock / Shift 切换中英文）。")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)

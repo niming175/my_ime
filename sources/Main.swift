@@ -45,7 +45,7 @@ struct SquirrelApp {
   }
 
   static var versionSummary: String {
-    "我的输入法（鼠须管·展开版） \(displayVersion) (commit \(buildCommit), \(buildDate); Squirrel \(upstreamVersion); librime \(rimeVersion))"
+    "我的输入法 \(displayVersion) (commit \(buildCommit), \(buildDate); Squirrel \(upstreamVersion); librime \(rimeVersion))"
   }
 
   // swiftlint:disable:next cyclomatic_complexity
